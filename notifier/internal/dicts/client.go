@@ -109,7 +109,13 @@ func (c *Client) Validate(ctx context.Context, country, city string) (string, st
 			if !matchCity(ct, city) {
 				continue
 			}
-			if foundCity != "" && ct.Name != foundCity {
+			// Любой второй матч — неоднозначность, независимо от того,
+			// совпадает ли каноническое имя с уже найденным: города с одним
+			// каноном в разных странах — разные города, и «последний
+			// выигрывает» молча привязывал подписку не к той стране (ТЗ 3.7
+			// «неоднозначные значения дают 422», issue #110). Повторы одного
+			// и того же города исключены: candidates уникальны.
+			if foundCity != "" {
 				ambiguous = true
 				continue
 			}
