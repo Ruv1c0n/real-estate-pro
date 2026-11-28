@@ -24,9 +24,14 @@ permission denied / must be owner. Пары NOTIFIER_DB_USER/NOTIFIER_DB_PASSWOR
    notifier в per-service режиме, остаются доступны общей роли — возврат
    из per-service в дефолтный режим не ломает сервис.
 4. Бывший владелец теряет владельческие права при переносе — компенсируем
-   прямыми GRANT DML каждому прежнему владельцу ДО ALTER OWNER (владелец
-   выдаёт права на свои объекты без superuser, ACL переживает смену
-   владельца). Дефолтный режим «общая роль app» не затронут.
+   прямыми GRANT DML каждому прежнему владельцу ПОСЛЕ ALTER OWNER.
+   PostgreSQL при смене владельца переписывает ACL: записи с grantee =
+   прежний владелец удаляются (грант ДО ALTER поглощается независимо от
+   grantor), записи с grantor = прежний владелец меняют grantor на нового.
+   Компенсацию выдаёт bootstrap-роль запуска — она superuser (см. ниже).
+   В downgrade компенсация выключена: прежний владелец там — роль
+   notifier, которую downgrade 0002 удаляет вместе с её грантами.
+   Дефолтный режим «общая роль app» не затронут.
 5. core не трогается: роль core_api остаётся DML-only, миграции core всегда
    под общей ролью.
 
@@ -57,7 +62,10 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 # Перенос владения объектами схемы notifier указанному целевому владельцу.
-# Компенсация прежнему владельцу выдаётся ДО ALTER OWNER (см. п.4 докстринга).
+# Компенсация прежнему владельцу выдаётся ПОСЛЕ ALTER OWNER (см. п.4
+# докстринга): ACL-записи с grantee = прежний владелец смену владельца
+# не переживают. В downgrade компенсация выключена — прежний владелец
+# (notifier) удаляется downgrade 0002 вместе со своими грантами.
 # В схеме notifier используются только обычные таблицы (relkind 'r') и
 # identity-последовательности ('S') — иные типы объектов при появлении
 # потребуют расширения DO-блока. Последовательности, привязанные к колонкам
@@ -68,6 +76,7 @@ _TRANSFER_OWNERSHIP = """
 DO $$
 DECLARE
     obj RECORD;
+    compensate CONSTANT BOOLEAN := {compensate};
 BEGIN
     FOR obj IN
         SELECT c.oid::regclass AS rel,
@@ -89,14 +98,19 @@ BEGIN
         ORDER BY c.relkind, c.relname
     LOOP
         IF obj.relkind = 'S' THEN
-            EXECUTE format(
-                'GRANT USAGE, SELECT ON SEQUENCE %s TO %I', obj.rel, obj.old_owner);
             EXECUTE format('ALTER SEQUENCE %s OWNER TO {target}', obj.rel);
+            IF compensate THEN
+                EXECUTE format(
+                    'GRANT USAGE, SELECT ON SEQUENCE %s TO %I',
+                    obj.rel, obj.old_owner);
+            END IF;
         ELSE
-            EXECUTE format(
-                'GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO %I',
-                obj.rel, obj.old_owner);
             EXECUTE format('ALTER TABLE %s OWNER TO {target}', obj.rel);
+            IF compensate THEN
+                EXECUTE format(
+                    'GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO %I',
+                    obj.rel, obj.old_owner);
+            END IF;
         END IF;
     END LOOP;
 END
@@ -110,7 +124,7 @@ def upgrade() -> None:
 
     # П.2: перенос владения существующих объектов схемы notifier к роли
     # notifier (п.4 внутри — компенсация прежним владельцам)
-    op.execute(_TRANSFER_OWNERSHIP.format(target="notifier"))
+    op.execute(_TRANSFER_OWNERSHIP.format(target="notifier", compensate="true"))
 
     # П.3: дефолтные права с явным FOR ROLE — независимо от роли запуска
     # Alembic; обе стороны зеркалят DML-гранты 0002
@@ -133,8 +147,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Сначала владение — DROP ROLE notifier в downgrade 0002 иначе упадёт
-    op.execute(_TRANSFER_OWNERSHIP.format(target="app"))
+    # Сначала владение — DROP ROLE notifier в downgrade 0002 иначе упадёт.
+    # Без компенсации прежнему владельцу (notifier): роль удаляет downgrade
+    # 0002, а её DML-гранты отзывает REVOKE в downgrade 0002
+    op.execute(_TRANSFER_OWNERSHIP.format(target="app", compensate="false"))
 
     # Отзыв дефолтных прав в обе стороны (зеркально upgrade)
     op.execute(
