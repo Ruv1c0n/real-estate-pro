@@ -43,6 +43,11 @@ HAS_0004 = (
 # что перенос доходит и до принадлежащих таблице последовательностей.
 PROBE_TABLE = "notifier.migration_probe_ownership"
 
+# SQL-миграции notifier применяет раннер под сервисной ролью — фактический
+# путь деплоя per-service; тест гоняет те же файлы после alembic head
+# (issue #144 п.3)
+NOTIFIER_MIGRATIONS = CORE_API_DIR.parent / "notifier" / "migrations"
+
 
 async def _create_probe(conn: asyncpg.Connection) -> None:
     await conn.execute("CREATE SCHEMA IF NOT EXISTS notifier")
@@ -50,6 +55,36 @@ async def _create_probe(conn: asyncpg.Connection) -> None:
         "CREATE TABLE notifier.migration_probe_ownership ("
         " id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY)"
     )
+
+
+async def _apply_notifier_sql(dsn: str) -> None:
+    """Фактический путь деплоя: раннер применяет SQL-миграции notifier
+    под ролью notifier уже после alembic head (issue #144 п.3)."""
+    files = sorted(NOTIFIER_MIGRATIONS.glob("*.sql"))
+    assert files, "SQL-миграции notifier не найдены"
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute("SET ROLE notifier")
+        for path in files:
+            await conn.execute(path.read_text(encoding="utf-8"))
+    finally:
+        await conn.close()
+    # объекты, созданные под ролью notifier, принадлежат ей (0004)
+    conn = await asyncpg.connect(dsn)
+    try:
+        for table in ("users", "subscriptions", "notifications_log"):
+            owner = await conn.fetchval(
+                "SELECT pg_get_userbyid(c.relowner) FROM pg_class c"
+                " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                " WHERE n.nspname = 'notifier' AND c.relname = $1",
+                table,
+            )
+            assert owner == "notifier", (
+                f"notifier.{table}, созданная под ролью notifier,"
+                f" получила владельца {owner}"
+            )
+    finally:
+        await conn.close()
 
 
 async def _verify_schema(dsn: str, head: str, *, expect_seeded: bool) -> None:
@@ -218,6 +253,8 @@ async def _lifecycle(temporary_database, run_alembic) -> None:
 
         await run_alembic(url, "upgrade", "head")
         await _verify_schema(dsn, head, expect_seeded=True)
+        if HAS_0004:
+            await _apply_notifier_sql(dsn)
 
         await run_alembic(url, "downgrade", "base")
         conn = await asyncpg.connect(dsn)
