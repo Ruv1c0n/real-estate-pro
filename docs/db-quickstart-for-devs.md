@@ -2,19 +2,18 @@
 
 Для Тимура (модели SQLAlchemy, запросы) и Димы (дамп, UI): как поднять базу,
 как её читать и писать, какие правила зашиты в схеме. Автор схемы: Илья.
-Полные источники: `docs/core-schema-draft.md` (решения ревью, в main),
-`docs/er-diagram.md` (картинка, PR #86), `docs/query-analysis.md` (индексы
-и планы, PR #84), `docs/db-backup-restore.md` (бэкапы, PR #83) — соседние
-документы приезжают в main вместе со своими PR, поэтому здесь они даны
-путями, без ссылок (линтер ссылок гоняется на merge-состоянии одного PR).
+Полные источники: [docs/core-schema-draft.md](core-schema-draft.md)
+(решения ревью), [docs/er-diagram.md](er-diagram.md) (картинка),
+[docs/query-analysis.md](query-analysis.md) (индексы и планы),
+[docs/db-backup-restore.md](db-backup-restore.md) (бэкапы).
 
 ## Подъём базы
 
 ```bash
 docker compose up -d postgres          # БД (учётка из .env / .env.example)
 cd core-api
-alembic upgrade head                   # применить миграции (0001 схема, 0002 роли)
-alembic current                        # текущая версия (0002)
+alembic upgrade head                   # применить миграции (0001 схема, 0002 роли, 0003 индексы/проверки)
+alembic current                        # текущая версия (0003)
 alembic downgrade 0001                 # откат (роли удалятся, таблицы останутся)
 alembic upgrade head                   # и вернуть
 ```
@@ -112,7 +111,8 @@ WHERE content_hash = :content_hash;
 ## Роли (миграция 0002)
 
 Созданы роли `core_api` (только схема `core`) и `notifier` (только `notifier`),
-без паролей — пароли выдаются при депое (см. план координации в PR #82).
+без паролей — пароли выдаются при депое (миграция в main с PR #82,
+скрипт выдачи — [scripts/ops/db-roles-setup.sh](../scripts/ops/db-roles-setup.sh)).
 Пока переключение не выполнено, сервисы ходят под `app`. Права сервисов:
 
 ```sql
@@ -125,7 +125,7 @@ SELECT has_schema_privilege('notifier', 'core', 'USAGE');            -- false
 - `alembic_version` лежит в `public` — служебная, не удалять и не переносить.
 - `pg_restore --clean` сносит гранты вместе со схемой: после него обязателен
   цикл `alembic downgrade 0001 && alembic upgrade head` — см.
-  `docs/db-backup-restore.md` (PR #83).
+  `docs/db-backup-restore.md`.
 - Вставка города/страны из кода — нарушение ТЗ 3.7; расширение справочников —
   новая миграция.
 - `price_usd`/`rooms`/`area_m2`/`price` защищены CHECK'ами (`> 0`, `rooms >= 0`,

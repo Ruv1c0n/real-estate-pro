@@ -31,4 +31,4 @@ cd collector && python -m http.server 8001
 
 ## Статус
 
-Не начат (UI — ветка `feat/collector-ui` без PR). Разблокируется справочниками и `POST /api/v1/listings` в core-api (план: POST → GET → outbox → Alembic → адаптер).
+Не начат — issues #98–#102 (каркас → адаптер → нормализация/дедуп → планировщик → UI; зона Тимура), UI-ветка `feat/collector-ui` без PR. Разблокировка состоялась: справочники (ФТ-2.4), `POST /api/v1/listings` (PR #89), GET (PR #90), outbox и Alembic — в main.
