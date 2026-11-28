@@ -187,7 +187,7 @@ func TestMemoryJournalTTL(t *testing.T) {
 	j := NewMemoryJournal()
 	j.nowFunc = func() time.Time { return base }
 
-	if err := j.Record(context.Background(), 10, 1, testUUID, testEvent(1), StatusSent, ModeLog); err != nil {
+	if err := j.Record(context.Background(), 10, 1, testUUID, testEvent(1), StatusSent, ModeLog, ""); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if sent, err := j.Sent(context.Background(), 1, 10); err != nil || !sent {
@@ -253,7 +253,7 @@ func (m *mockJournal) Sent(_ context.Context, listingID, chatID int64) (bool, er
 	return m.records[fmt.Sprintf("%d:%d", chatID, listingID)] > 0, m.sentErr
 }
 
-func (m *mockJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, status, mode string) error {
+func (m *mockJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, status, mode, reason string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.recordErr != nil {
@@ -261,6 +261,9 @@ func (m *mockJournal) Record(_ context.Context, chatID, listingID int64, _ strin
 	}
 	m.records[fmt.Sprintf("%d:%d", chatID, listingID)]++
 	m.records[status+"/"+mode]++
+	if reason != "" {
+		m.records["reason"]++
+	}
 	return nil
 }
 
@@ -1119,7 +1122,7 @@ func TestFlushSkipsAlreadySent(t *testing.T) {
 		t.Fatalf("postpone: %v", err)
 	}
 	// Событие уже доставлено другим путём (повтор публикации, гонка воркеров).
-	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeLog); err != nil {
+	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeLog, ""); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 

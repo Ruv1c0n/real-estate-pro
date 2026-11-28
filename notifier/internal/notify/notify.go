@@ -60,8 +60,11 @@ type Journal interface {
 	// Sent сообщает, доставлялось ли уже это объявление этому пользователю.
 	Sent(ctx context.Context, listingID, chatID int64) (bool, error)
 	// Record фиксирует доставку со статусом ('sent'/'unknown'), снимком
-	// события и режимом отправки.
-	Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode string) error
+	// события и режимом отправки. reason — причина финального неуспеха
+	// (ТЗ 4.3 «постоянные ошибки сохраняются с причиной»; колонка reason
+	// из миграции 0003, CHECK допускает её только для unknown/failed):
+	// текст ошибки Telegram при unknown, пусто для sent — в БД пишется NULL.
+	Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode, reason string) error
 }
 
 // Limiter — скользящее окно «не более N уведомлений за период» на
@@ -137,9 +140,9 @@ func (j *MemoryJournal) Sent(_ context.Context, listingID, chatID int64) (bool, 
 }
 
 // Record отмечает объявление как отправленное пользователю. Статус, снимок
-// события и режим in-memory журнал не хранит — для этого есть таблица
+// события, reason и режим in-memory журнал не хранит — для этого есть таблица
 // notifications_log.
-func (j *MemoryJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, _, _ string) error {
+func (j *MemoryJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, _, _, _ string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.cleanup()
@@ -452,6 +455,7 @@ func (d *Dispatcher) pauseRateLimited(ctx context.Context, err error) {
 
 func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) error {
 	status := StatusSent
+	var reason string
 	if err := d.send(ctx, chatID, e); err != nil {
 		// 429 — явный отказ Telegram с рекомендованной паузой (ТЗ 4.3
 		// «Для 429 учитывается Retry-After»), а не неопределённый исход:
@@ -475,8 +479,9 @@ func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) e
 		// повторной отправке.
 		log.Printf("send listing %d to chat %d: %v", e.ID, chatID, err)
 		status = StatusUnknown
+		reason = err.Error()
 	}
-	if err := d.journal.Record(ctx, chatID, e.ID, e.EventID, e, status, d.mode); err != nil {
+	if err := d.journal.Record(ctx, chatID, e.ID, e.EventID, e, status, d.mode, reason); err != nil {
 		// Решение по issue #53 (ФТ-3.5, ТЗ 4.3, contracts.md §2): ошибка
 		// фиксации ПОСЛЕ успешной отправки не становится ошибкой события.
 		// Возврат ошибки заставил бы консьюмер оставить запись в pending и
@@ -592,6 +597,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		return
 	}
 	status := StatusSent
+	var reason string
 	if err := d.send(ctx, job.ChatID, job.Event); err != nil {
 		// 429 — явный отказ (ТЗ 4.3), а не неопределённый исход: задание
 		// возвращается в очередь (retry), повтор — следующим проходом
@@ -611,6 +617,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// contracts.md §2: ошибка отправки — статус unknown, без повтора.
 		log.Printf("send listing %d to chat %d: %v", job.Event.ID, job.ChatID, err)
 		status = StatusUnknown
+		reason = err.Error()
 	}
 	if err := d.queue.Mark(ctx, job, d.mode, status); err != nil {
 		log.Printf("mark listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
@@ -618,7 +625,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	// Журнал: для Pg-очереди строка задания и есть запись журнала,
 	// Record подтверждает её (upsert по той же паре); для memory-очереди
 	// это единственная фиксация доставки.
-	if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode); err != nil {
+	if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode, reason); err != nil {
 		log.Printf("journal record listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
 	}
 }

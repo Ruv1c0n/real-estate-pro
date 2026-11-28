@@ -3,6 +3,7 @@ package notify
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -307,7 +308,7 @@ func TestPgQueuePopBatchSkipsDelivered(t *testing.T) {
 	// sent (Record делает upsert той же пары) — PopBatch её не возвращает.
 	mustPostpone(t, q, 100, 1)
 	e := testEvent(1)
-	if err := j.Record(ctx, 100, 1, e.EventID, e, StatusSent, ModeLog); err != nil {
+	if err := j.Record(ctx, 100, 1, e.EventID, e, StatusSent, ModeLog, ""); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -361,9 +362,10 @@ func TestPgQueuePopBatchQuarantinesBadRow(t *testing.T) {
 
 	var status string
 	var sentAt *time.Time
+	var reason *string
 	if err := testPool.QueryRow(ctx,
-		"SELECT status, sent_at FROM notifier.notifications_log WHERE chat_id = 100 AND listing_id = 2").
-		Scan(&status, &sentAt); err != nil {
+		"SELECT status, sent_at, reason FROM notifier.notifications_log WHERE chat_id = 100 AND listing_id = 2").
+		Scan(&status, &sentAt, &reason); err != nil {
 		t.Fatalf("select bad row: %v", err)
 	}
 	if status != "failed" {
@@ -371,6 +373,11 @@ func TestPgQueuePopBatchQuarantinesBadRow(t *testing.T) {
 	}
 	if sentAt == nil {
 		t.Error("sent_at битой строки = NULL, want заполнен")
+	}
+	// ТЗ 4.3 «постоянные ошибки сохраняются с причиной»: карантин пишет
+	// текст ошибки разбора payload в reason (миграция 0003).
+	if reason == nil || !strings.Contains(*reason, "rooms") {
+		t.Errorf("reason битой строки = %v, want текст ошибки ParseEvent (обязательное поле)", reason)
 	}
 
 	// Повторный PopBatch битую строку не возвращает — она больше не deferred.
