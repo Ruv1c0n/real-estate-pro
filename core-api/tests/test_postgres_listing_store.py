@@ -440,6 +440,8 @@ async def test_possible_duplicates(
         )
 
     assert pair_count == expected_pairs
+
+
 @pytest.fixture
 async def price_client(pg_engine, monkeypatch):
     monkeypatch.setattr(
