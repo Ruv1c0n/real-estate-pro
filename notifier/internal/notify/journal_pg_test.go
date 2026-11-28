@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -55,20 +57,29 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// applyMigration применяет notifier/migrations/0001_init.sql одним Exec
-// (внутри файла есть собственные BEGIN/COMMIT). Повторный запуск для тестов
-// не фатален: «already exists» означает, что схема уже применена.
+// applyMigration применяет все SQL-миграции notifier/migrations/*.sql по
+// алфавитному порядку имён (0001→0003), каждую одним Exec (внутри файлов
+// собственные BEGIN/COMMIT). Повторный запуск для тестов не фатален:
+// «already exists» означает, что объект уже применён.
 //
-// Параллельные пакеты go test (notify, store) накатывают 0001 в одну БД
-// одновременно; даже с IF NOT EXISTS конкурентный CREATE TABLE даёт
+// Только 0001 недостаточно: PopBatch/Mark(retry) требуют available_at из
+// 0002, а колонку reason использует Record — на чистой БД прогон пакета
+// падал с «column "available_at" does not exist» (issue #109). Зелёный CI
+// до этого держался на случайности алфавитного порядка пакетов
+// (internal/migrate шёл раньше и накатывал всё).
+//
+// Параллельные пакеты go test (notify, store) накатывают миграции в одну
+// БД одновременно; даже с IF NOT EXISTS конкурентный CREATE TABLE даёт
 // pg_type duplicate key, который проверкой «already exists» не ловится.
 // Сериализуем через advisory-лок на одном соединении из пула.
 func applyMigration(ctx context.Context, pool *pgxpool.Pool) {
-	sql, err := os.ReadFile("../../migrations/0001_init.sql")
+	files, err := filepath.Glob("../../migrations/*.sql")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "pg tests: read migration: %v\n", err)
+		fmt.Fprintf(os.Stderr, "pg tests: list migrations: %v\n", err)
+		pool.Close()
 		os.Exit(1)
 	}
+	sort.Strings(files)
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pg tests: acquire: %v\n", err)
@@ -87,11 +98,19 @@ func applyMigration(ctx context.Context, pool *pgxpool.Pool) {
 			fmt.Fprintf(os.Stderr, "pg tests: advisory unlock: %v\n", err)
 		}
 	}()
-	if _, err := conn.Exec(ctx, string(sql)); err != nil &&
-		!strings.Contains(err.Error(), "already exists") {
-		fmt.Fprintf(os.Stderr, "pg tests: apply migration: %v\n", err)
-		pool.Close()
-		os.Exit(1)
+	for _, path := range files {
+		sql, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pg tests: read migration %s: %v\n", path, err)
+			pool.Close()
+			os.Exit(1)
+		}
+		if _, err := conn.Exec(ctx, string(sql)); err != nil &&
+			!strings.Contains(err.Error(), "already exists") {
+			fmt.Fprintf(os.Stderr, "pg tests: apply migration %s: %v\n", path, err)
+			pool.Close()
+			os.Exit(1)
+		}
 	}
 }
 
