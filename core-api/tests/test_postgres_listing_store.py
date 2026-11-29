@@ -11,11 +11,16 @@ import httpx2
 import pytest
 import simplejson
 from app.database import create_db_engine
+from app.listing_cache import CACHE_VERSION_KEY
 from app.listing_filters import ListingFilters
 from app.listing_models import ListingCreate
 from app.listing_store import UnknownListingReferenceError
 from app.main import app
-from app.outbox import publish_listing_event
+from app.outbox import (
+    invalidate_listings_cache,
+    publish_listing_event,
+    run_outbox_worker,
+)
 from app.postgres_listing_store import PostgresListingStore
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import text
@@ -423,6 +428,44 @@ async def test_create_stores_hashes_in_contract_format(pg_engine, listing_data):
 
 
 @pytest.mark.anyio
+async def test_cache_invalidation_retries_after_redis_failure(outbox_listing):
+    engine, store, _ = outbox_listing
+    redis = AsyncMock()
+    redis.incr.side_effect = RedisConnectionError("Redis unavailable")
+    statement = text("""
+        SELECT published_at
+        FROM core.outbox_events
+        WHERE kind = 'cache_invalidate'
+    """)
+
+    with pytest.raises(RedisConnectionError):
+        await store.invalidate_next(partial(invalidate_listings_cache, redis))
+
+    assert await store.has_pending_cache_invalidation()
+
+    async with engine.connect() as connection:
+        assert (await connection.execute(statement)).scalar_one() is None
+
+    stop = asyncio.Event()
+
+    async def increment_version(key):
+        assert key == CACHE_VERSION_KEY
+        stop.set()
+        return 1
+
+    redis.incr.side_effect = increment_version
+    async with asyncio.timeout(5):
+        await run_outbox_worker(
+            store, redis, stop, invalidate_next=store.invalidate_next
+        )
+
+    async with engine.connect() as connection:
+        assert (await connection.execute(statement)).scalar_one() is not None
+    assert redis.incr.await_count == 2
+    redis.xadd.assert_awaited_once()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("second_source", "changes", "second_changes", "expected_pairs"),
     [
@@ -596,20 +639,33 @@ async def price_client(pg_engine, monkeypatch):
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("currency", "price", "expected_usd"),
-    [("USD", 10.49, 10), ("USD", 10.50, 11), ("PLN", 42, 11)],
+    [
+        ("USD", 42, 42),
+        ("USD", 10.49, 10),
+        ("USD", 10.50, 11),
+        ("PLN", 42, 11),
+    ],
 )
 async def test_price_usd_validation(
-    price_client, listing_data, currency, price, expected_usd
+    price_client, listing_data, currency, price, expected_usd, caplog
 ):
     url = "/api/v1/listings"
     payload = {**listing_data, "currency": currency, "price": price}
+    caplog.set_level("WARNING", logger="app.postgres_listing_store")
 
-    invalid = await price_client.post(
-        url, json={**payload, "price_usd": expected_usd - 1}
-    )
-    assert invalid.status_code == 422, invalid.text
-    assert invalid.json()["error"] == "validation_error"
-    assert "price_usd" in invalid.json()["message"]
+    for submitted_usd in (expected_usd - 1, expected_usd + 1):
+        invalid = await price_client.post(
+            url, json={**payload, "price_usd": submitted_usd}
+        )
+
+        assert invalid.status_code == 422, invalid.text
+        assert invalid.json()["error"] == "validation_error"
+        assert "price_usd" in invalid.json()["message"]
+        assert (
+            f"price_usd mismatch: source={payload['source']} "
+            f"external_id={payload['external_id']} currency={currency} "
+            f"price={price} price_usd={submitted_usd} expected_usd={expected_usd}"
+        ) in caplog.messages
 
     valid = await price_client.post(url, json={**payload, "price_usd": expected_usd})
     assert valid.status_code == 201, valid.text

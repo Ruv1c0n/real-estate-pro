@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Awaitable, Callable
+from uuid import uuid4
 
 import simplejson
 from sqlalchemy import text
@@ -130,6 +131,22 @@ _NEXT_PENDING_EVENT = text("""
     FOR UPDATE SKIP LOCKED
 """)
 
+_HAS_PENDING_CACHE_INVALIDATION = text("""
+    SELECT EXISTS (
+        SELECT 1 FROM core.outbox_events
+        WHERE kind = 'cache_invalidate' AND published_at IS NULL
+    )
+""")
+
+_NEXT_CACHE_INVALIDATION = text("""
+    SELECT id
+    FROM core.outbox_events
+    WHERE kind = 'cache_invalidate' AND published_at IS NULL
+    ORDER BY id
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+""")
+
 _MARK_EVENT_PUBLISHED = text("""
     UPDATE core.outbox_events
     SET published_at = clock_timestamp()
@@ -202,10 +219,21 @@ class PostgresListingStore:
 
             if row is not None:
                 listing_id = row["id"]
-                if listing.price_usd != row["expected_usd"]:
+                expected_usd = row["expected_usd"]
+                if listing.price_usd != expected_usd:
+                    logger.warning(
+                        "price_usd mismatch: source=%s external_id=%s currency=%s "
+                        "price=%s price_usd=%s expected_usd=%s",
+                        listing.source,
+                        listing.external_id,
+                        listing.currency,
+                        listing.price,
+                        listing.price_usd,
+                        expected_usd,
+                    )
                     raise ListingPriceMismatchError(
                         f"price_usd не соответствует курсу {listing.currency}: "
-                        f"ожидается {row['expected_usd']}"
+                        f"ожидается {expected_usd}"
                     )
             else:
                 existing = await connection.execute(
@@ -252,12 +280,22 @@ class PostgresListingStore:
                 event = build_listing_event(stored)
                 await connection.execute(
                     _INSERT_EVENT,
-                    {
-                        "event_id": event.event_id,
-                        "kind": event.kind,
-                        "listing_id": listing_id,
-                        "payload": simplejson.dumps(event.payload, use_decimal=True),
-                    },
+                    [
+                        {
+                            "event_id": event.event_id,
+                            "kind": event.kind,
+                            "listing_id": listing_id,
+                            "payload": simplejson.dumps(
+                                event.payload, use_decimal=True
+                            ),
+                        },
+                        {
+                            "event_id": uuid4(),
+                            "kind": "cache_invalidate",
+                            "listing_id": None,
+                            "payload": "{}",
+                        },
+                    ],
                 )
 
         for listing_a_id, listing_b_id in inserted_pairs:
@@ -283,6 +321,20 @@ class PostgresListingStore:
             await publish(payload)
 
             await connection.execute(_MARK_EVENT_PUBLISHED, {"event_id": row["id"]})
+            return True
+
+    async def has_pending_cache_invalidation(self) -> bool:
+        async with self._engine.connect() as connection:
+            return bool(await connection.scalar(_HAS_PENDING_CACHE_INVALIDATION))
+
+    async def invalidate_next(self, invalidate: Callable[[], Awaitable[None]]) -> bool:
+        async with self._engine.begin() as connection:
+            event_id = await connection.scalar(_NEXT_CACHE_INVALIDATION)
+            if event_id is None:
+                return False
+
+            await invalidate()
+            await connection.execute(_MARK_EVENT_PUBLISHED, {"event_id": event_id})
             return True
 
     async def search(self, filters: ListingFilters) -> ListingSearchResult:
