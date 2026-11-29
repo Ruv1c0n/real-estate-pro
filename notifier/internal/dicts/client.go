@@ -99,7 +99,6 @@ func (c *Client) Validate(ctx context.Context, country, city string) (string, st
 	}
 
 	foundCountry, foundCity := "", ""
-	ambiguous := false
 	for _, code := range candidates {
 		cities, err := c.Cities(ctx, code)
 		if err != nil {
@@ -113,17 +112,15 @@ func (c *Client) Validate(ctx context.Context, country, city string) (string, st
 			// совпадает ли каноническое имя с уже найденным: города с одним
 			// каноном в разных странах — разные города, и «последний
 			// выигрывает» молча привязывал подписку не к той стране (ТЗ 3.7
-			// «неоднозначные значения дают 422», issue #110). Повторы одного
-			// и того же города исключены: candidates уникальны.
+			// «неоднозначные значения дают 422», issue #110). Возвращаем
+			// ошибку сразу, не досматривая остальные страны: ответ уже
+			// определён, и сетевой сбой запроса к следующей стране не
+			// должен подменять его ошибкой недоступности справочников.
 			if foundCity != "" {
-				ambiguous = true
-				continue
+				return "", "", fmt.Errorf("город %q есть в нескольких странах — укажите country=XX", city)
 			}
 			foundCountry, foundCity = code, ct.Name
 		}
-	}
-	if ambiguous {
-		return "", "", fmt.Errorf("город %q есть в нескольких странах — укажите country=XX", city)
 	}
 	if foundCity == "" {
 		if canonCountry != "" {
