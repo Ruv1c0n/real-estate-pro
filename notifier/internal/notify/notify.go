@@ -60,8 +60,11 @@ type Journal interface {
 	// Sent сообщает, доставлялось ли уже это объявление этому пользователю.
 	Sent(ctx context.Context, listingID, chatID int64) (bool, error)
 	// Record фиксирует доставку со статусом ('sent'/'unknown'), снимком
-	// события и режимом отправки.
-	Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode string) error
+	// события и режимом отправки. reason — причина финального неуспеха
+	// (ТЗ 4.3 «постоянные ошибки сохраняются с причиной»; колонка reason
+	// из миграции 0003, CHECK допускает её только для unknown/failed):
+	// текст ошибки Telegram при unknown, пусто для sent — в БД пишется NULL.
+	Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode, reason string) error
 }
 
 // Limiter — скользящее окно «не более N уведомлений за период» на
@@ -92,8 +95,11 @@ type DeferredQueue interface {
 	PopBatch(ctx context.Context, limit int) ([]DeferredJob, error)
 	// Mark фиксирует исход: sent/unknown — доставка завершена,
 	// retry — задание остаётся в очереди, drop — задание снимается
-	// с очереди без отправки (получатель удалён, ТЗ 4.2).
-	Mark(ctx context.Context, job DeferredJob, mode, status string) error
+	// с очереди без отправки (получатель удалён, ТЗ 4.2). reason —
+	// причина финального неуспеха (ТЗ 4.3): PgQueue пишет её одним
+	// UPDATE со статусом (deferred-строка — запись журнала); для
+	// memory-очереди не используется — журнал там фиксирует Record.
+	Mark(ctx context.Context, job DeferredJob, mode, status, reason string) error
 }
 
 // ChatCleaner — очистка отложенных заданий одного чата (ТЗ 4.2: «/stop
@@ -137,9 +143,9 @@ func (j *MemoryJournal) Sent(_ context.Context, listingID, chatID int64) (bool, 
 }
 
 // Record отмечает объявление как отправленное пользователю. Статус, снимок
-// события и режим in-memory журнал не хранит — для этого есть таблица
+// события, reason и режим in-memory журнал не хранит — для этого есть таблица
 // notifications_log.
-func (j *MemoryJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, _, _ string) error {
+func (j *MemoryJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, _, _, _ string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.cleanup()
@@ -452,6 +458,7 @@ func (d *Dispatcher) pauseRateLimited(ctx context.Context, err error) {
 
 func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) error {
 	status := StatusSent
+	var reason string
 	if err := d.send(ctx, chatID, e); err != nil {
 		// 429 — явный отказ Telegram с рекомендованной паузой (ТЗ 4.3
 		// «Для 429 учитывается Retry-After»), а не неопределённый исход:
@@ -475,8 +482,9 @@ func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) e
 		// повторной отправке.
 		log.Printf("send listing %d to chat %d: %v", e.ID, chatID, err)
 		status = StatusUnknown
+		reason = err.Error()
 	}
-	if err := d.journal.Record(ctx, chatID, e.ID, e.EventID, e, status, d.mode); err != nil {
+	if err := d.journal.Record(ctx, chatID, e.ID, e.EventID, e, status, d.mode, reason); err != nil {
 		// Решение по issue #53 (ФТ-3.5, ТЗ 4.3, contracts.md §2): ошибка
 		// фиксации ПОСЛЕ успешной отправки не становится ошибкой события.
 		// Возврат ошибки заставил бы консьюмер оставить запись в pending и
@@ -527,7 +535,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	key := journalKey{listingID: job.Event.ID, chatID: job.ChatID}
 	if !d.claim(key) {
 		// Доставляется прямо сейчас другим путём — вернуть в очередь.
-		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry); err != nil {
+		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
 			log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
 		}
 		return
@@ -548,7 +556,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	if sent {
 		// Задание закрывается как sent: в Pg строка уже не deferred
 		// (UPDATE не найдёт её), в memory Mark убирает из очереди.
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusSent); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusSent, ""); merr != nil {
 			log.Printf("mark listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 		}
 		return
@@ -562,7 +570,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// Проверка недоступна — задание остаётся в очереди (retry), повтор
 		// следующим проходом флешера (ТЗ 3.6: отложенные не отбрасываются).
 		log.Printf("user check deferred listing %d chat %d: %v", job.Event.ID, job.ChatID, uerr)
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
 			log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 		}
 		return
@@ -573,7 +581,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// (Mark drop — в Pg DELETE deferred-строки, тот же исход, что у
 		// каскада /stop; ТЗ 4.2).
 		log.Printf("user %d gone: drop deferred listing %d (ТЗ 4.2)", job.ChatID, job.Event.ID)
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusDropped); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusDropped, ""); merr != nil {
 			log.Printf("mark drop listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 		}
 		return
@@ -586,19 +594,20 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		ok = false
 	}
 	if !ok {
-		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry); err != nil {
+		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
 			log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
 		}
 		return
 	}
 	status := StatusSent
+	var reason string
 	if err := d.send(ctx, job.ChatID, job.Event); err != nil {
 		// 429 — явный отказ (ТЗ 4.3), а не неопределённый исход: задание
 		// возвращается в очередь (retry), повтор — следующим проходом
 		// флешера. Точную паузу Retry-After очередь пока не отслеживает.
 		if errors.Is(err, telegram.ErrRateLimited) {
 			logRateLimited(err, job.Event.ID, job.ChatID)
-			if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry); merr != nil {
+			if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
 				log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 			}
 			// Mark(retry) коммитит транзакцию — блокировок на неотмеченные
@@ -611,14 +620,25 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// contracts.md §2: ошибка отправки — статус unknown, без повтора.
 		log.Printf("send listing %d to chat %d: %v", job.Event.ID, job.ChatID, err)
 		status = StatusUnknown
+		reason = err.Error()
 	}
-	if err := d.queue.Mark(ctx, job, d.mode, status); err != nil {
+	// Статус и причина фиксируются одним Mark: для Pg-очереди строка задания
+	// — запись журнала, и один UPDATE пишет оба поля атомарно. Раздельные
+	// Mark + Record оставляли окно: Mark сохранил unknown, а упавший после
+	// него Record не дописал reason — задание уже вне очереди, дописать
+	// причину было бы некому (ТЗ 4.3 «постоянные ошибки сохраняются
+	// с причиной»).
+	if err := d.queue.Mark(ctx, job, d.mode, status, reason); err != nil {
 		log.Printf("mark listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
 	}
-	// Журнал: для Pg-очереди строка задания и есть запись журнала,
-	// Record подтверждает её (upsert по той же паре); для memory-очереди
-	// это единственная фиксация доставки.
-	if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode); err != nil {
-		log.Printf("journal record listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
+	// Record нужен только memory-очереди: журнал там отдельный, и это
+	// единственная фиксация доставки. Pg-очереди запись уже не требуется —
+	// payload и event_id появились при Postpone, статус и причина при Mark;
+	// лишний upsert лишь переписал бы те же значения, а при гонке с /stop
+	// мог бы воскресить удалённую строку.
+	if _, isPg := d.queue.(*PgQueue); !isPg {
+		if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode, reason); err != nil {
+			log.Printf("journal record listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
+		}
 	}
 }
