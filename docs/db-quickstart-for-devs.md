@@ -2,10 +2,11 @@
 
 Для Тимура (модели SQLAlchemy, запросы) и Димы (дамп, UI): как поднять базу,
 как её читать и писать, какие правила зашиты в схеме. Автор схемы: Илья.
-Полные источники: [docs/core-schema-draft.md](core-schema-draft.md)
-(решения ревью), [docs/er-diagram.md](er-diagram.md) (картинка),
-[docs/query-analysis.md](query-analysis.md) (индексы и планы),
-[docs/db-backup-restore.md](db-backup-restore.md) (бэкапы).
+Полные источники: `docs/core-schema-draft.md` (решения ревью, в main),
+`docs/er-diagram.md` (картинка, PR #86), `docs/query-analysis.md` (индексы
+и планы, PR #84), `docs/db-backup-restore.md` (бэкапы, PR #83) — соседние
+документы приезжают в main вместе со своими PR, поэтому здесь они даны
+путями, без ссылок (линтер ссылок гоняется на merge-состоянии одного PR).
 
 ## Подъём базы
 
@@ -112,8 +113,7 @@ WHERE content_hash = :content_hash;
 ## Роли (миграции 0002 и 0004)
 
 Созданы роли `core_api` (только схема `core`) и `notifier` (только `notifier`),
-без паролей — пароли выдаются при депое (миграция в main с PR #82,
-скрипт выдачи — [scripts/ops/db-roles-setup.sh](../scripts/ops/db-roles-setup.sh)).
+без паролей — пароли выдаются при депое (см. план координации в PR #82).
 Миграция 0004 добавила роли `notifier` DDL её схемы (CREATE) и владение её
 таблицами: встроенный раннер SQL-миграций notifier работает под сервисной
 ролью, пары `NOTIFIER_DB_USER/NOTIFIER_DB_PASSWORD` включать можно. Пока
@@ -132,7 +132,7 @@ SELECT has_database_privilege('notifier', current_database(), 'CREATE'); -- fals
 - `alembic_version` лежит в `public` — служебная, не удалять и не переносить.
 - `pg_restore --clean` сносит гранты вместе со схемой: после него обязателен
   цикл `alembic downgrade 0001 && alembic upgrade head` — см.
-  `docs/db-backup-restore.md`.
+  `docs/db-backup-restore.md` (PR #83).
 - Вставка города/страны из кода — нарушение ТЗ 3.7; расширение справочников —
   новая миграция.
 - `price_usd`/`rooms`/`area_m2`/`price` защищены CHECK'ами (`> 0`, `rooms >= 0`,
