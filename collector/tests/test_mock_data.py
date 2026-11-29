@@ -33,7 +33,7 @@ def test_mock_dump_is_deterministic_and_prices_match_round_half_up() -> None:
         assert item["source"] == "mock"
         assert item["deal_type"] in {"rent", "sale"}
         assert item["rooms"] >= 0
-        assert item["area_m2"] > Decimal("0")
+        assert item["area_m2"] > Decimal(0)
         assert item["currency"] in CURRENCY_RATES
         expected_usd = compute_price_usd(item["price"], item["currency"])
         assert item["price_usd"] == expected_usd

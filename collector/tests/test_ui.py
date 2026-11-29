@@ -3,10 +3,9 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
-from fastapi.testclient import TestClient
-
 from app.core_client import CoreApiClient
 from app.main import app
+from fastapi.testclient import TestClient
 
 
 def _make_client(handler) -> TestClient:

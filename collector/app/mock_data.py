@@ -3,12 +3,12 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 # Курсы валют соответствуют seed-миграции 0001_core_schema.py (ТЗ 3.2).
 CURRENCY_RATES: dict[str, Decimal] = {
-    "USD": Decimal("1"),
+    "USD": Decimal(1),
     "BYN": Decimal("0.31"),
     "RUB": Decimal("0.011"),
     "PLN": Decimal("0.25"),
@@ -201,7 +201,7 @@ _HIGHLIGHTS: tuple[str, ...] = (
 def compute_price_usd(price: Decimal, currency: str) -> int:
     """Пересчёт цены в USD по курсу из справочника (ТЗ 3.2: Decimal, ROUND_HALF_UP)."""
     rate = CURRENCY_RATES[currency]
-    usd = (price * rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    usd = (price * rate).quantize(Decimal(1), rounding=ROUND_HALF_UP)
     return max(int(usd), 1)
 
 
@@ -239,7 +239,7 @@ def generate_mock_listings(count: int = 550, seed: int = 42) -> list[dict[str, A
         target_usd = Decimal(base_usd) * room_factor * jitter
 
         rate = CURRENCY_RATES[currency]
-        local_price = (target_usd / rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        local_price = (target_usd / rate).quantize(Decimal(1), rounding=ROUND_HALF_UP)
         local_price = max(local_price, Decimal("10.00")).quantize(Decimal("0.01"))
         price_usd = compute_price_usd(local_price, currency)
 
