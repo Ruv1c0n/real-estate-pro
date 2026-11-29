@@ -31,10 +31,11 @@ concurrency:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
 
       # extras sql,pdf нужны: docs/Real_Estate_Pro_TZ.pdf входит в граф
       - name: Install graphify
@@ -44,7 +45,7 @@ jobs:
         run: graphify update .
 
       # --- trail-граф файлов/символов с call-рёбрами ---
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
 
@@ -56,7 +57,7 @@ jobs:
       - name: Build trail wiring graph (tree-sitter, no API key)
         run: trail build
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
 
@@ -108,7 +109,7 @@ jobs:
 
       # keep_files: true сохраняет architecture.html (обновляется вручную в gh-pages)
       - name: Deploy to gh-pages
-        uses: peaceiris/actions-gh-pages@v4
+        uses: peaceiris/actions-gh-pages@329bcc8f12caed2cefe5a5b80781499a6f3b361b # v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: site

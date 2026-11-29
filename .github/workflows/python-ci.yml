@@ -21,6 +21,10 @@ on:
       - scripts/qa/openapi-check.py
   workflow_dispatch:
 
+# Минимальные права GITHUB_TOKEN (issue #117, аудит P2-14)
+permissions:
+  contents: read
+
 # Новый пуш в ту же ветку отменяет устаревший прогон — экономия минут
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,13 +33,14 @@ concurrency:
 jobs:
   ruff:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         service: [core-api, collector]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements-lint.txt
@@ -43,9 +48,15 @@ jobs:
         run: ruff check ${{ matrix.service }}
       - name: ruff format --check (форматирование)
         run: ruff format --check ${{ matrix.service }}
+      # Security-правила (bandit-подмножество, issue #117): на непроизводственном
+      # коде. Тесты исключены — S101 (assert) легален в pytest.
+      # Конфигурация правил переедет в pyproject.toml с закрытием #119.
+      - name: ruff check --select S (security, без тестов)
+        run: ruff check --select S --exclude "tests,test_*.py,*_test.py,conftest.py" ${{ matrix.service }}
 
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Тесты миграций и хранилища core-api используют PostgreSQL из этого задания.
     services:
       postgres:
@@ -75,8 +86,8 @@ jobs:
       matrix:
         service: [core-api, collector]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       # Используем зависимости разработки, если файл существует.
@@ -113,9 +124,10 @@ jobs:
   # старте нет (health-проверки ленивые), движок создаётся без подключения.
   openapi-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - run: python -m pip install -r core-api/requirements.txt

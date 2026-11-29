@@ -24,9 +24,14 @@ on:
       - core-api/requirements.txt
   workflow_dispatch:
 
+# Минимальные права GITHUB_TOKEN (issue #117, аудит P2-14)
+permissions:
+  contents: read
+
 jobs:
   notifier-sql:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -42,7 +47,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Накатить SQL-миграции notifier на чистую базу
         run: |
           set -euo pipefail
@@ -61,6 +66,7 @@ jobs:
   # реквизиты сервиса postgres ниже.
   alembic:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -76,8 +82,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - name: Зависимости core-api
@@ -94,6 +100,7 @@ jobs:
   # выше роли уже получают права на realestate.
   alembic-full-cycle:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -109,8 +116,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
       - name: Зависимости core-api (с pytest)
