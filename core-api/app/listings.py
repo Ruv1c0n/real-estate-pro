@@ -53,7 +53,16 @@ async def get_listing_store(request: Request) -> ListingStore:
 
 class DecimalJSONRequest(Request):
     async def json(self):
-        return json.loads(await self.body(), parse_float=Decimal)
+        body = await self.body()
+        try:
+            return json.loads(body, parse_float=Decimal)
+        except json.JSONDecodeError:
+            raise
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Некорректное тело JSON",
+            ) from exc
 
 
 class ListingRoute(APIRoute):

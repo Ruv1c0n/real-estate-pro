@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 
 import simplejson
@@ -15,6 +16,8 @@ from app.listing_store import (
     StoredListing,
     UnknownListingReferenceError,
 )
+
+logger = logging.getLogger(__name__)
 
 _LISTING_SELECT = """
     SELECT
@@ -202,10 +205,21 @@ class PostgresListingStore:
 
             if row is not None:
                 listing_id = row["id"]
-                if listing.price_usd != row["expected_usd"]:
+                expected_usd = row["expected_usd"]
+                if listing.price_usd != expected_usd:
+                    logger.warning(
+                        "price_usd mismatch: source=%s external_id=%s currency=%s "
+                        "price=%s price_usd=%s expected_usd=%s",
+                        listing.source,
+                        listing.external_id,
+                        listing.currency,
+                        listing.price,
+                        listing.price_usd,
+                        expected_usd,
+                    )
                     raise ListingPriceMismatchError(
                         f"price_usd не соответствует курсу {listing.currency}: "
-                        f"ожидается {row['expected_usd']}"
+                        f"ожидается {expected_usd}"
                     )
             else:
                 existing = await connection.execute(

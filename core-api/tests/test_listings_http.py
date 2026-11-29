@@ -75,6 +75,26 @@ def test_invalid_listing_returns_422_then_corrected_listing_is_created(client, p
     assert corrected.json()["created"] is True
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"price": ' + b"9" * 4301 + b"}",
+        b'{"source": "\xff"}',
+    ],
+    ids=["integer-digit-limit", "invalid-utf8"],
+)
+def test_post_json_decode_error_returns_422(client, body):
+    response = client.post(
+        URL, content=body, headers={"Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json() == {
+        "error": "validation_error",
+        "message": "Некорректное тело JSON",
+    }
+
+
 def test_get_listing_by_id(client, payload):
     photos = [
         "https://example.com/second.jpg",
