@@ -35,6 +35,11 @@ Go-сервис уведомлений: Telegram-бот, consumer Redis Streams 
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB` | Адрес PostgreSQL по частям; не заданы всё — memory-режим (лог `DB disabled: running in memory mode`) |
 | `POSTGRES_SSLMODE` | `sslmode` в собираемом DSN; пусто = `disable` |
 | `DATABASE_URL` | Legacy-вариант целиком (проверяется первым; только форматы, парсируемые pgx) |
+| `CORE_API_URL` | Адрес Core API для справочников (дефолт `http://localhost:8000`) |
+| `NOTIFIER_NOTIFICATIONS_PER_HOUR` | Лимит уведомлений за скользящий час на пользователя (ТЗ 3.6; дефолт 30). Неположительное или мусорное значение — фатальная ошибка старта |
+| `NOTIFIER_WORKERS` | Размер пула воркеров consumer'а `listings.new` (ТЗ 3.6; дефолт 8) |
+| `NOTIFIER_STREAM_LEN_THRESHOLD` | Мягкий порог WARN длины стрима `listings.new` (дефолт 10000); WARN не влияет на доставку и не обрезает стрим |
+| `NOTIFIER_STREAM_CLEANUP_INTERVAL` | Период безопасной очистки стрима — только подтверждённые записи за границей min-pending (ТЗ 4.3; дефолт 5m) |
 | `ADMIN_KEY` | Ключ `/debug/event`; пусто — эндпоинт отвечает 404 |
 
 ## Запуск
@@ -67,4 +72,4 @@ NOTIFIER_TEST_REDIS_ADDR='127.0.0.1:6379' go test -race -count=1 -p 1 ./...
 
 ## Статус
 
-По коду ТЗ — 100%; надёжностные хвосты — в открытых PR (`#68` условный XACK, `#69` Pg-тесты в CI, `#70` UserExists, `#71` infra-гигиена, `#72` available_at, `#73` очистка stream/env-параметры): см. раздел «Target configuration» корневого README.
+По коду ТЗ — 100%. Этап 2 и надёжностная волна в main (условный XACK, Pg-тесты в CI, UserExists, available_at-синк, очистка stream и env-параметры — см. раздел «Target configuration» корневого README). Открытые follow-ups — issues #109/#110/#136/#144 (TestMain Pg-тестов, город-омонимы справочников, reason в журнале, раннер схемы под per-service роли).
