@@ -499,20 +499,33 @@ async def price_client(pg_engine, monkeypatch):
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("currency", "price", "expected_usd"),
-    [("USD", 10.49, 10), ("USD", 10.50, 11), ("PLN", 42, 11)],
+    [
+        ("USD", 42, 42),
+        ("USD", 10.49, 10),
+        ("USD", 10.50, 11),
+        ("PLN", 42, 11),
+    ],
 )
 async def test_price_usd_validation(
-    price_client, listing_data, currency, price, expected_usd
+    price_client, listing_data, currency, price, expected_usd, caplog
 ):
     url = "/api/v1/listings"
     payload = {**listing_data, "currency": currency, "price": price}
+    caplog.set_level("WARNING", logger="app.postgres_listing_store")
 
-    invalid = await price_client.post(
-        url, json={**payload, "price_usd": expected_usd - 1}
-    )
-    assert invalid.status_code == 422, invalid.text
-    assert invalid.json()["error"] == "validation_error"
-    assert "price_usd" in invalid.json()["message"]
+    for submitted_usd in (expected_usd - 1, expected_usd + 1):
+        invalid = await price_client.post(
+            url, json={**payload, "price_usd": submitted_usd}
+        )
+
+        assert invalid.status_code == 422, invalid.text
+        assert invalid.json()["error"] == "validation_error"
+        assert "price_usd" in invalid.json()["message"]
+        assert (
+            f"price_usd mismatch: source={payload['source']} "
+            f"external_id={payload['external_id']} currency={currency} "
+            f"price={price} price_usd={submitted_usd} expected_usd={expected_usd}"
+        ) in caplog.messages
 
     valid = await price_client.post(url, json={**payload, "price_usd": expected_usd})
     assert valid.status_code == 201, valid.text
