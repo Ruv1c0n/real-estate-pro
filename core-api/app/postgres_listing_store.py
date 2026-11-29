@@ -1,4 +1,3 @@
-import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
@@ -9,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.listing_events import build_listing_event
 from app.listing_filters import ListingFilters
+from app.listing_hashes import build_content_hash, build_url_hash
 from app.listing_models import ListingCreate
 from app.listing_store import (
     CreateListingResult,
@@ -92,6 +92,8 @@ _INSERT_PHOTO = text("""
 
 _LOCK_DUPLICATE_MATCH = text("SELECT pg_advisory_xact_lock(CAST(:lock_key AS bigint))")
 
+# Условия JOIN сверяют поля из build_content_hash().
+# Формат описан в разделе «Дедупликация объявлений» docs/contracts.md.
 _INSERT_POSSIBLE_DUPLICATES = text("""
     INSERT INTO core.listing_duplicates (listing_a_id, listing_b_id, content_hash)
     SELECT
@@ -109,7 +111,10 @@ _INSERT_POSSIBLE_DUPLICATES = text("""
      AND candidate.area_m2 = incoming.area_m2
      AND candidate.deal_type = incoming.deal_type
     WHERE incoming.id = :listing_id
+    ORDER BY candidate.id
+    LIMIT 100
     ON CONFLICT (listing_a_id, listing_b_id) DO NOTHING
+    RETURNING listing_a_id, listing_b_id
 """)
 
 _INSERT_EVENT = text("""
@@ -195,26 +200,18 @@ class PostgresListingStore:
         params = listing.model_dump(exclude={"photos"})
         params["url"] = str(listing.url)
 
-        # Историческое имя url_hash: SHA-256 от пары source|external_id.
-        identity = f"{listing.source}|{listing.external_id}"
-
-        # Для поиска возможных дублей: SHA-256 от city|country|address|rooms|area|deal_type.
-        # Пустой адрес и отсутствующая площадь дают пустые поля, площадь имеет два знака.
-        area = "" if listing.area_m2 is None else format(listing.area_m2, ".2f")
-        content = "|".join(
-            (
-                listing.city,
-                listing.country,
-                listing.address or "",
-                str(listing.rooms),
-                area,
-                listing.deal_type,
-            )
+        params["url_hash"] = build_url_hash(listing.source, listing.external_id)
+        content_hash = build_content_hash(
+            city=listing.city,
+            country=listing.country,
+            address=listing.address,
+            rooms=listing.rooms,
+            area_m2=listing.area_m2,
+            deal_type=listing.deal_type,
         )
-        params["url_hash"] = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-        content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
         params["content_hash"] = content_hash
 
+        inserted_pairs = []
         async with self._engine.begin() as connection:
             inserted = await connection.execute(_INSERT_LISTING, params)
             row = inserted.mappings().one_or_none()
@@ -254,14 +251,17 @@ class PostgresListingStore:
                 and listing.area_m2 is not None
                 and (listing.address or "").strip()
             ):
+                # Первые 16 hex-символов дают 64-битный ключ.
+                # pg_advisory_xact_lock принимает его как signed bigint.
                 lock_key = int.from_bytes(
                     bytes.fromhex(content_hash[:16]), byteorder="big", signed=True
                 )
                 # Запрос поиска после блокировки увидит уже завершённую вставку.
                 await connection.execute(_LOCK_DUPLICATE_MATCH, {"lock_key": lock_key})
-                await connection.execute(
+                pairs = await connection.execute(
                     _INSERT_POSSIBLE_DUPLICATES, {"listing_id": listing_id}
                 )
+                inserted_pairs = pairs.all()
 
             if created and listing.photos:
                 await connection.execute(
@@ -298,7 +298,14 @@ class PostgresListingStore:
                     ],
                 )
 
-            return CreateListingResult(listing=stored, created=created)
+        for listing_a_id, listing_b_id in inserted_pairs:
+            logger.info(
+                "Possible duplicate linked: listing_a_id=%s listing_b_id=%s",
+                listing_a_id,
+                listing_b_id,
+            )
+
+        return CreateListingResult(listing=stored, created=created)
 
     async def publish_next(
         self,
