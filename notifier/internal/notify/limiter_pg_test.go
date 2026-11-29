@@ -11,7 +11,7 @@ import (
 func mustRecordSent(t *testing.T, j *PgJournal, chatID, listingID int64, mode string) {
 	t.Helper()
 	e := testEvent(listingID)
-	if err := j.Record(context.Background(), chatID, listingID, e.EventID, e, StatusSent, mode); err != nil {
+	if err := j.Record(context.Background(), chatID, listingID, e.EventID, e, StatusSent, mode, ""); err != nil {
 		t.Fatalf("Record %d/%d: %v", chatID, listingID, err)
 	}
 }

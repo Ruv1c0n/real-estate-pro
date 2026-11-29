@@ -10,7 +10,7 @@ package migrate
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -78,15 +78,29 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 		defer cancel()
 		if _, err := conn.Exec(unlockCtx,
 			`SELECT pg_advisory_unlock($1)`, advisoryLockKey); err != nil {
-			log.Printf("migrations: release advisory lock: %v", err)
+			slog.Warn("migrations: release advisory lock failed", "error", err)
 		}
 	}()
 
 	// Схему создаёт 0001, но до применения 0001 раннеру нужна служебная
 	// таблица — на чистом деплое (docker compose down -v) схемы ещё нет,
-	// поэтому гарантируем её сами. Это код раннера, файл 0001 не трогаем.
-	if _, err := pool.Exec(ctx, `CREATE SCHEMA IF NOT EXISTS notifier`); err != nil {
-		return fmt.Errorf("migrations: create schema: %w", err)
+	// поэтому гарантируем её сами. Проверка pg_namespace вместо
+	// CREATE SCHEMA IF NOT EXISTS: PostgreSQL проверяет право CREATE на
+	// базе ДО проверки «уже существует» даже с IF NOT EXISTS, а роль
+	// notifier право на базу сознательно не получает (ТЗ 6.5 — миграция
+	// 0004 выдаёт CREATE только на схему), так что безусловный statement
+	// валил старт в per-service режиме (issue #144, мотивация та же, что
+	// в DO-блоке 0001_init.sql). Фрагмент под advisory-локом — при
+	// параллельном старте инстансов гонки на CREATE нет.
+	var schemaExists bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'notifier')`).Scan(&schemaExists); err != nil {
+		return fmt.Errorf("migrations: check schema: %w", err)
+	}
+	if !schemaExists {
+		if _, err := pool.Exec(ctx, `CREATE SCHEMA notifier`); err != nil {
+			return fmt.Errorf("migrations: create schema: %w", err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS notifier.schema_migrations (
 	    version    TEXT        PRIMARY KEY,
@@ -125,7 +139,7 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, name := range names {
 		version := versionOf(name)
 		if appliedVersions[version] {
-			log.Printf("migration %s already applied", version)
+			slog.Info("migrations: already applied", "migration", version)
 			continue
 		}
 		sql, err := migrations.FS().ReadFile(name)
@@ -140,7 +154,7 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 			`INSERT INTO notifier.schema_migrations (version) VALUES ($1)`, version); err != nil {
 			return fmt.Errorf("migrations: record %s: %w", version, err)
 		}
-		log.Printf("migration %s applied", version)
+		slog.Info("migrations: applied", "migration", version)
 	}
 	return nil
 }

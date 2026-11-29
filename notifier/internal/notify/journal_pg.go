@@ -38,24 +38,54 @@ func (j *PgJournal) Sent(ctx context.Context, listingID, chatID int64) (bool, er
 }
 
 // Record фиксирует доставку со статусом ('sent' при успехе отправки,
-// 'unknown' при ошибке). Повторная запись той же пары (пользователь,
-// объявление) обновляет статус и sent_at — вторую строку UNIQUE не пускает,
-// поэтому двойная доставка события дубля не создаёт.
-func (j *PgJournal) Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode string) error {
+// 'unknown' при ошибке с текстом причины в reason). Повторная запись той же
+// пары (пользователь, объявление) обновляет статус, reason и sent_at —
+// вторую строку UNIQUE не пускает, поэтому двойная доставка события дубля
+// не создаёт.
+func (j *PgJournal) Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode, reason string) error {
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("journal payload: %w", err)
 	}
 	// sent_at обязателен сразу при вставке: CHECK notifications_log_sent_at_chk
 	// требует его для статусов sent/unknown.
+	// reason (миграция 0003, ТЗ 4.3) — только для финальных неуспехов
+	// unknown/failed; пустая строка пишется NULL, чтобы CHECK не нарушался
+	// для sent/deferred.
 	if _, err := j.pool.Exec(ctx, `
 		INSERT INTO notifier.notifications_log
-			(chat_id, listing_id, event_id, status, mode, payload, sent_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
+			(chat_id, listing_id, event_id, status, mode, payload, reason, sent_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), now())
 		ON CONFLICT (chat_id, listing_id)
-		DO UPDATE SET status = EXCLUDED.status, sent_at = now()`,
-		chatID, listingID, eventID, status, mode, payload); err != nil {
+		DO UPDATE SET status = EXCLUDED.status, sent_at = now(), reason = EXCLUDED.reason`,
+		chatID, listingID, eventID, status, mode, payload, reason); err != nil {
 		return fmt.Errorf("journal record: %w", err)
 	}
 	return nil
+}
+
+// CountDeferred возвращает число строк со статусом 'deferred' — очередь
+// отложенных уведомлений (ТЗ 3.6). Служит гейджу notifier_deferred_jobs:
+// SQL с литералом статуса живёт в слое notify (как в queue_pg.go), а не в
+// main, где раньше была третья копия литерала (п.6 ревью #125).
+func (j *PgJournal) CountDeferred(ctx context.Context) (int, error) {
+	var n int
+	if err := j.pool.QueryRow(ctx, `
+		SELECT count(*) FROM notifier.notifications_log WHERE status = 'deferred'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("journal deferred count: %w", err)
+	}
+	return n, nil
+}
+
+// CountQuarantined возвращает число строк со статусом 'failed' — карантин
+// PopBatch: нечитаемый payload, пара блокирована навсегда (ТЗ 3.6: задания
+// не отбрасываются). Служит гейджу notifier_quarantined_jobs (п.4 ревью
+// #125).
+func (j *PgJournal) CountQuarantined(ctx context.Context) (int, error) {
+	var n int
+	if err := j.pool.QueryRow(ctx, `
+		SELECT count(*) FROM notifier.notifications_log WHERE status = 'failed'`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("journal quarantined count: %w", err)
+	}
+	return n, nil
 }
