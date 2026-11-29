@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 # Страна: (код ISO alpha-2, валюта, смещение UTC для published_at, города).
 # Смещения — зимние; данные синтетические, точность таймзон не требуется.
@@ -115,6 +115,23 @@ class Place:
     offset: str
 
 
+# Кэш tzinfo по строке оффсета: строки оффсетов повторяются по странам.
+_TZ_CACHE: dict[str, timezone] = {}
+
+
+def _tz_from_offset(offset: str) -> timezone:
+    """timezone из строкового оффсета («+05:00») — для приведения published_at
+    к местному времени места без смещения самого момента публикации."""
+    tz = _TZ_CACHE.get(offset)
+    if tz is None:
+        sign = -1 if offset.startswith("-") else 1
+        hours, minutes = map(int, offset[1:].split(":"))
+        tz = _TZ_CACHE[offset] = timezone(
+            sign * timedelta(hours=hours, minutes=minutes)
+        )
+    return tz
+
+
 def _place(rng: random.Random) -> Place:
     c = rng.choice(COUNTRIES)
     return Place(c["code"], rng.choice(c["cities"]), c["currency"], c["offset"])
@@ -169,8 +186,10 @@ def _make_item(
             f"http://mock-avito:8002/img/{prefix}-{seq:06d}_{k}.jpg"
             for k in range(1, rng.randint(1, 3) + 1)
         ],
-        "published_at": published.isoformat(timespec="seconds").replace(
-            "+00:00", place.offset
+        # Момент публикации сохраняется: UTC-время приводится к местному
+        # времени места (12:00+00:00 → 17:00+05:00), а не переименовывается.
+        "published_at": published.astimezone(_tz_from_offset(place.offset)).isoformat(
+            timespec="seconds"
         ),
         "url": f"http://mock-avito:8002/item/{prefix}-{seq:06d}",
         "seller": {

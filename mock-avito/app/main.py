@@ -9,6 +9,11 @@ MOCK_PUBLISH_MODE=batch — полный набор с постоянными ID
 stream — фоновая задача добавляет новые объявления каждые 5–30 с
 с уникальными ID (contracts.md, раздел 3).
 
+Исключение из «состояние только в памяти» — счётчик gen-ID stream-режима
+(MOCK_STATE_DIR, по умолчанию /data — volume в compose): дедуп core-api по
+паре (source, external_id) молча отбрасывает переизданные объявления, поэтому
+счётчик монотонный — /admin/reset его не сбрасывает, рестарт продолжает.
+
 Управление на лету (режим, хаос, задержка, rate limit, «плохие данные») —
 через /admin (консоль: GET /admin/ui), см. app/admin.py.
 """
@@ -53,13 +58,40 @@ items_by_id: dict[str, dict] = {it["id"]: it for it in items}
 items_lock = threading.RLock()
 
 stream_rng = random.Random(state["seed"] + 1)
-stream_seq = 0
+
+
+def _state_file() -> Path:
+    # MOCK_STATE_DIR читается на каждый вызов (как MOCK_ADMIN_KEY в state.py):
+    # тесты задают его через monkeypatch.setenv.
+    return Path(os.getenv("MOCK_STATE_DIR", "/data")) / "stream_seq"
+
+
+def _load_stream_seq() -> int:
+    # Рестарт продолжает счётчик: gen-000001, ушедший в core-api в прошлом
+    # прогоне, не должен переиздаваться (дедуп по (source, external_id)).
+    try:
+        return max(0, int(_state_file().read_text()))
+    except (OSError, ValueError):
+        return 0
+
+
+def _save_stream_seq(seq: int) -> None:
+    # Best-effort: каталога нет/нет прав — работаем без персистентности,
+    # как локальный uvicorn без volume.
+    try:
+        _state_file().write_text(str(seq))
+    except OSError:
+        pass
+
+
+stream_seq = _load_stream_seq()
 
 
 def _publish_one() -> dict:
     global stream_seq
     with items_lock:
         stream_seq += 1
+        _save_stream_seq(stream_seq)
         item = generate_stream_item(stream_seq, stream_rng)
         bad = state["bad_data"]
         if bad["enabled"] and stream_rng.random() < bad["rate"]:
@@ -75,8 +107,12 @@ def _publish_one() -> dict:
 
 
 def reset_items(seed: int) -> None:
-    """Пересоздаёт набор из seed (POST /admin/reset), подмешивая bad data."""
-    global stream_seq
+    """Пересоздаёт набор из seed (POST /admin/reset), подмешивая bad data.
+
+    Счётчик gen-ID не сбрасывается: после reset новые объявления не должны
+    переиспользовать external_id, уже ушедшие в core-api, — дедуп молча
+    отбросил бы их как дубликаты.
+    """
     with items_lock:
         batch = generate_batch(MOCK_COUNT, seed)
         bad = state["bad_data"]
@@ -86,7 +122,6 @@ def reset_items(seed: int) -> None:
         items.extend(batch)
         items_by_id.clear()
         items_by_id.update({it["id"]: it for it in items})
-        stream_seq = 0
         state["seed"] = seed
         state["publications"] = 0
     state["feed"].clear()

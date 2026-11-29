@@ -5,11 +5,14 @@ MOCK_PUBLISH_MODE=stream, поэтому идёт последним (после
 """
 
 import importlib
+import random
 import time
+from datetime import UTC, datetime, timedelta
 
 import app.generator as generator_mod
 import app.main as main_mod
 import pytest
+from app.state import state as st
 from fastapi.testclient import TestClient
 
 # Модульный TestClient здесь не нужен: fixture stream_app создаёт свой
@@ -70,3 +73,70 @@ def test_stream_item_reusable_generator(stream_app):
     b = generator_mod.generate_stream_item(2, rng)
     assert a["id"] == "gen-000001" and b["id"] == "gen-000002"
     assert a["id"] != b["id"]
+
+
+def test_published_at_preserves_instant():
+    # Ревью #62: приведение к местному времени не смещает момент публикации —
+    # 12:00+00:00 для места +05:00 это 17:00+05:00, а не 12:00+05:00 (07:00 UTC).
+    rng = random.Random(1)
+    before = datetime.now(UTC)
+    item = generator_mod.generate_stream_item(1, rng)
+    after = datetime.now(UTC)
+    dt = datetime.fromisoformat(item["published_at"])
+    assert dt.utcoffset() is not None
+    assert before - timedelta(seconds=1) <= dt <= after + timedelta(seconds=1)
+
+
+def test_reset_preserves_stream_counter(stream_app):
+    # Ревью #62: /admin/reset не сбрасывает счётчик gen-ID — после reset
+    # новые объявления не переиспользуют external_id, ушедшие в core-api
+    # (дедуп по паре (source, external_id) молча отбросил бы переиздание).
+    st["mode"] = "batch"  # фоновый loop не публикует; локс исключает гонку
+    try:
+        with main_mod.items_lock:
+            seq_before = main_mod.stream_seq
+            assert seq_before > 0  # предыдущие тесты уже публиковали
+            main_mod.reset_items(42)
+            assert main_mod.stream_seq == seq_before
+            item = main_mod._publish_one()
+            assert int(item["id"].rsplit("-", 1)[1]) > seq_before
+            assert main_mod.stream_seq == seq_before + 1
+    finally:
+        st["mode"] = "stream"
+
+
+def test_stream_counter_persisted(tmp_path, monkeypatch):
+    # Ревью #62: рестарт продолжает счётчик из файла состояния (volume /data).
+    # Фоновая публикация пишет тот же файл — на Windows чтение в момент
+    # записи даёт sharing violation, поэтому режим глушим в batch.
+    st["mode"] = "batch"
+    try:
+        monkeypatch.setenv("MOCK_STATE_DIR", str(tmp_path))
+        main_mod._save_stream_seq(12345)
+        assert main_mod._load_stream_seq() == 12345
+    finally:
+        st["mode"] = "stream"
+
+
+def test_stream_counter_missing_or_corrupt(tmp_path, monkeypatch):
+    # Нет файла или мусор в нём — счётчик начинается с 0, без исключения.
+    st["mode"] = "batch"
+    try:
+        monkeypatch.setenv("MOCK_STATE_DIR", str(tmp_path))
+        assert main_mod._load_stream_seq() == 0
+        (tmp_path / "stream_seq").write_text("garbage")
+        assert main_mod._load_stream_seq() == 0
+    finally:
+        st["mode"] = "stream"
+
+
+def test_stream_counter_save_best_effort(tmp_path, monkeypatch):
+    # Локальный запуск без каталога состояния — персистентности нет,
+    # ошибки записи молча пропускаются.
+    st["mode"] = "batch"
+    try:
+        monkeypatch.setenv("MOCK_STATE_DIR", str(tmp_path / "absent"))
+        main_mod._save_stream_seq(5)
+        assert main_mod._load_stream_seq() == 0
+    finally:
+        st["mode"] = "stream"
