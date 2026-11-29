@@ -1,9 +1,11 @@
 """Детерминированный генератор синтетических объявлений для mock-avito.
 
 Требования ТЗ 3.4: >=500 объектов, >=5 стран, >=10 городов.
-Города/валюты — самостоятельный набор до появления справочника core-api
-(ФТ-2.4): при его появлении синхронизировать с ним (сверка — интеграционный
-тест test_dicts_sync.py; до тех пор расхождение не ошибка).
+Страны/города/валюты синхронизированы со справочником core-api
+(0001_core_schema, ФТ-2.4 реализован): BY/RU/PL/KZ/GE, 10 городов,
+валюты стран из core.currencies. Нарушение справочника = 422 на часть
+набора при Collector → Core API (ТЗ 3.7); сетевая сверка — интеграционный
+тест test_dicts_sync.py.
 """
 
 from __future__ import annotations
@@ -14,26 +16,33 @@ from datetime import UTC, datetime, timedelta
 
 # Страна: (код ISO alpha-2, валюта, смещение UTC для published_at, города).
 # Смещения — зимние; данные синтетические, точность таймзон не требуется.
+# Состав справочника core-api (миграция 0001_core_schema, ФТ-2.4/3.7):
+# страны BY/RU/PL/KZ/GE, канонические латинские города внутри страны.
 COUNTRIES: list[dict] = [
     {
         "code": "BY",
         "currency": "BYN",
         "offset": "+03:00",
-        "cities": ["Minsk", "Brest", "Grodno"],
+        "cities": ["Minsk", "Brest"],
     },
     {
         "code": "RU",
         "currency": "RUB",
         "offset": "+03:00",
-        "cities": ["Moscow", "Saint Petersburg", "Kazan"],
+        "cities": ["Moscow", "Saint Petersburg"],
     },
     {
         "code": "PL",
         "currency": "PLN",
         "offset": "+01:00",
-        "cities": ["Warsaw", "Krakow", "Gdansk"],
+        "cities": ["Warsaw", "Krakow"],
     },
-    {"code": "UA", "currency": "UAH", "offset": "+02:00", "cities": ["Kyiv", "Lviv"]},
+    {
+        "code": "GE",
+        "currency": "GEL",
+        "offset": "+04:00",
+        "cities": ["Tbilisi", "Batumi"],
+    },
     {
         "code": "KZ",
         "currency": "KZT",
@@ -43,11 +52,13 @@ COUNTRIES: list[dict] = [
 ]
 
 # Диапазоны цен (rent, sale) в валюте страны и шаг округления.
+# Валюты — из core.currencies (ТЗ 3.2); диапазоны синтетические,
+# приближены к BYN/RUB/PLN/KZT по соотношению к USD.
 PRICE_RANGES: dict[str, tuple[tuple[int, int], tuple[int, int], int]] = {
     "BYN": ((400, 1500), (45_000, 150_000), 10),
     "RUB": ((25_000, 120_000), (3_500_000, 25_000_000), 1000),
     "PLN": ((1800, 4500), (350_000, 900_000), 50),
-    "UAH": ((8_000, 30_000), (1_500_000, 6_000_000), 500),
+    "GEL": ((900, 3000), (120_000, 450_000), 10),
     "KZT": ((150_000, 500_000), (15_000_000, 60_000_000), 50_000),
 }
 
@@ -64,19 +75,17 @@ STREETS = [
     "Садовая",
 ]
 
-# Локальное написание города для address (city в данных — каноническое латинское).
+# Локальное написание города для address (city в данных — каноническое
+# латинское; кириллица совпадает с алиасами справочника core-api).
 CITY_LOCAL = {
     "Minsk": "Минск",
     "Brest": "Брест",
-    "Grodno": "Гродно",
     "Moscow": "Москва",
     "Saint Petersburg": "Санкт-Петербург",
-    "Kazan": "Казань",
     "Warsaw": "Варшава",
     "Krakow": "Краков",
-    "Gdansk": "Гданьск",
-    "Kyiv": "Киев",
-    "Lviv": "Львов",
+    "Tbilisi": "Тбилиси",
+    "Batumi": "Батуми",
     "Almaty": "Алматы",
     "Astana": "Астана",
 }
