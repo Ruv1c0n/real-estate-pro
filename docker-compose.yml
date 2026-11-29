@@ -114,6 +114,7 @@ services:
       POSTGRES_PASSWORD: "${CORE_API_DB_PASSWORD:-${POSTGRES_PASSWORD:-app}}"
       REDIS_URL: redis://redis:6379/0
       CORE_API_LOG_LEVEL: "${CORE_API_LOG_LEVEL:-INFO}"
+      CORE_API_CACHE_TTL_SECONDS: "${CORE_API_CACHE_TTL_SECONDS:-600}"
     depends_on:
       core-migrations:
         condition: service_completed_successfully

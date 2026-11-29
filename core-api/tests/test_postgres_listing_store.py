@@ -7,14 +7,23 @@ from functools import partial
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx2
 import pytest
+import simplejson
 from app.database import create_db_engine
+from app.listing_cache import CACHE_VERSION_KEY
 from app.listing_filters import ListingFilters
 from app.listing_models import ListingCreate
 from app.listing_store import UnknownListingReferenceError
-from app.outbox import publish_listing_event
+from app.main import app
+from app.outbox import (
+    invalidate_listings_cache,
+    publish_listing_event,
+    run_outbox_worker,
+)
 from app.postgres_listing_store import PostgresListingStore
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -378,3 +387,373 @@ async def test_search_applies_sql_filters(search_store, criteria, expected):
 async def test_get_out_of_range_listing_id(pg_engine, listing_id):
     store = PostgresListingStore(pg_engine)
     assert await store.get(listing_id) is None
+
+
+@pytest.mark.anyio
+async def test_create_stores_hashes_in_contract_format(pg_engine, listing_data):
+    store = PostgresListingStore(pg_engine)
+    listing = ListingCreate.model_validate(
+        {
+            **listing_data,
+            "source": "avito",
+            "external_id": "12345",
+            "country": "BY",
+            "city": "Minsk",
+            "address": "ул. Ленина, 10",
+            "rooms": 2,
+            "area_m2": Decimal("45.5"),
+            "deal_type": "rent",
+        }
+    )
+
+    created = await store.create_or_get(listing)
+    assert created.created
+
+    async with pg_engine.connect() as connection:
+        result = await connection.execute(
+            text("""
+                SELECT url_hash, content_hash
+                FROM core.listings
+                WHERE id = :listing_id
+            """),
+            {"listing_id": created.listing.id},
+        )
+        row = result.mappings().one()
+
+    assert row["url_hash"] == (
+        "1fbe48fc4a2d977e26360012fe6fa4b5a4c9adb76aabc04fcad268ba07f50f42"
+    )
+    assert row["content_hash"] == (
+        "d212c0962d08e418db5d32ec75f19c0951d808c1fc2f408187a6a8448c28f094"
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["connection", "timeout"])
+async def test_cache_invalidation_retries_after_redis_failure(
+    outbox_listing, failure, monkeypatch
+):
+    engine, store, _ = outbox_listing
+    redis = AsyncMock()
+
+    async def slow_increment(_key):
+        await asyncio.sleep(0.1)
+        return 1
+
+    if failure == "timeout":
+        monkeypatch.setattr(
+            "app.outbox.CACHE_REDIS_TIMEOUT_SECONDS", 0.01, raising=False
+        )
+        redis.incr.side_effect = slow_increment
+        expected_error = RedisTimeoutError
+    else:
+        redis.incr.side_effect = RedisConnectionError("Redis unavailable")
+        expected_error = RedisConnectionError
+
+    statement = text("""
+        SELECT published_at
+        FROM core.outbox_events
+        WHERE kind = 'cache_invalidate'
+    """)
+
+    with pytest.raises(expected_error):
+        await store.invalidate_next(partial(invalidate_listings_cache, redis))
+
+    assert await store.has_pending_cache_invalidation()
+
+    async with engine.connect() as connection:
+        assert (await connection.execute(statement)).scalar_one() is None
+
+    stop = asyncio.Event()
+
+    async def increment_version(key):
+        assert key == CACHE_VERSION_KEY
+        stop.set()
+        return 1
+
+    redis.incr.side_effect = increment_version
+    async with asyncio.timeout(5):
+        await run_outbox_worker(
+            store, redis, stop, invalidate_next=store.invalidate_next
+        )
+
+    async with engine.connect() as connection:
+        assert (await connection.execute(statement)).scalar_one() is not None
+    assert redis.incr.await_count == 2
+    redis.xadd.assert_awaited_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("second_source", "changes", "second_changes", "expected_pairs"),
+    [
+        *[
+            pytest.param("mock", {}, {}, 1, id=f"concurrent-match-{attempt}")
+            for attempt in range(1, 5)
+        ],
+        pytest.param("mock", {"rooms": 0}, {}, 1, id="studio"),
+        ("avito", {}, {}, 0),
+        ("mock", {"area_m2": None}, {}, 0),
+        ("mock", {"address": None}, {}, 0),
+        ("mock", {"address": " \t "}, {}, 0),
+        ("mock", {"address": None}, {"address": ""}, 0),
+    ],
+)
+async def test_possible_duplicates(
+    pg_engine, listing_data, second_source, changes, second_changes, expected_pairs
+):
+    store = PostgresListingStore(pg_engine)
+    payload = {
+        **listing_data,
+        "source": "avito",
+        "address": f"Тестовый адрес {listing_data['external_id']}",
+        "area_m2": Decimal("45.50"),
+        **changes,
+    }
+    first_listing = ListingCreate.model_validate(payload)
+    second_listing = ListingCreate.model_validate(
+        {
+            **payload,
+            "source": second_source,
+            "external_id": f"{payload['external_id']}-second",
+            **second_changes,
+        }
+    )
+
+    first, second = await asyncio.gather(
+        store.create_or_get(first_listing),
+        store.create_or_get(second_listing),
+    )
+    assert first.created and second.created
+    assert first.listing.id != second.listing.id
+
+    repeat = await store.create_or_get(first_listing)
+    assert not repeat.created
+    assert repeat.listing.id == first.listing.id
+
+    listing_a_id, listing_b_id = sorted((first.listing.id, second.listing.id))
+    async with pg_engine.connect() as connection:
+        pair_count = await connection.scalar(
+            text("""
+                SELECT count(*)
+                FROM core.listing_duplicates
+                WHERE listing_a_id = :listing_a_id
+                  AND listing_b_id = :listing_b_id
+            """),
+            {"listing_a_id": listing_a_id, "listing_b_id": listing_b_id},
+        )
+
+    assert pair_count == expected_pairs
+
+
+@pytest.mark.anyio
+async def test_possible_duplicates_limits_candidates_to_first_100(
+    pg_engine, listing_data
+):
+    store = PostgresListingStore(pg_engine)
+    external_id = listing_data["external_id"]
+    listing = ListingCreate.model_validate(
+        {
+            **listing_data,
+            "source": "avito",
+            "address": f"Тестовый адрес {external_id}",
+            "area_m2": Decimal("45.50"),
+        }
+    )
+
+    candidate_ids = []
+    for index in range(101):
+        candidate = listing.model_copy(update={"external_id": f"{external_id}-{index}"})
+        created = await store.create_or_get(candidate)
+        assert created.created
+        candidate_ids.append(created.listing.id)
+
+    incoming = listing.model_copy(update={"source": "mock"})
+    created = await store.create_or_get(incoming)
+    assert created.created
+
+    async with pg_engine.connect() as connection:
+        result = await connection.scalars(
+            text("""
+                SELECT listing_a_id
+                FROM core.listing_duplicates
+                WHERE listing_b_id = :listing_id
+                ORDER BY listing_a_id
+            """),
+            {"listing_id": created.listing.id},
+        )
+        linked_ids = result.all()
+
+    assert len(linked_ids) == 100
+    assert linked_ids == candidate_ids[:100]
+
+
+@pytest.mark.anyio
+async def test_possible_duplicates_skip_candidate_with_changed_address(
+    pg_engine, listing_data
+):
+    store = PostgresListingStore(pg_engine)
+    external_id = listing_data["external_id"]
+    listing = ListingCreate.model_validate(
+        {
+            **listing_data,
+            "source": "avito",
+            "address": f"Тестовый адрес {external_id}",
+            "area_m2": Decimal("45.50"),
+        }
+    )
+
+    first = await store.create_or_get(listing)
+    second_listing = listing.model_copy(
+        update={"source": "mock", "external_id": f"{external_id}-second"}
+    )
+    second = await store.create_or_get(second_listing)
+
+    async with pg_engine.begin() as connection:
+        original_hash = await connection.scalar(
+            text("""
+                UPDATE core.listings
+                SET address = :address
+                WHERE id = :listing_id
+                RETURNING content_hash
+            """),
+            {"address": f"Новый адрес {external_id}", "listing_id": first.listing.id},
+        )
+
+    third_listing = second_listing.model_copy(
+        update={"external_id": f"{external_id}-third"}
+    )
+    third = await store.create_or_get(third_listing)
+
+    async with pg_engine.connect() as connection:
+        third_hash = await connection.scalar(
+            text("SELECT content_hash FROM core.listings WHERE id = :listing_id"),
+            {"listing_id": third.listing.id},
+        )
+        pairs = await connection.execute(
+            text("""
+                SELECT listing_a_id, listing_b_id
+                FROM core.listing_duplicates
+                WHERE listing_b_id IN (:second_id, :third_id)
+            """),
+            {"second_id": second.listing.id, "third_id": third.listing.id},
+        )
+
+    assert original_hash == third_hash
+    assert pairs.all() == [(first.listing.id, second.listing.id)]
+
+
+@pytest.fixture
+async def price_client(pg_engine, monkeypatch):
+    monkeypatch.setattr(
+        app.state, "listing_store", PostgresListingStore(pg_engine), raising=False
+    )
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        yield client
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("currency", "price", "expected_usd"),
+    [
+        ("USD", 42, 42),
+        ("USD", 10.49, 10),
+        ("USD", 10.50, 11),
+        ("PLN", 42, 11),
+    ],
+)
+async def test_price_usd_validation(
+    price_client, listing_data, currency, price, expected_usd, caplog
+):
+    url = "/api/v1/listings"
+    payload = {**listing_data, "currency": currency, "price": price}
+    caplog.set_level("WARNING", logger="app.postgres_listing_store")
+
+    for submitted_usd in (expected_usd - 1, expected_usd + 1):
+        invalid = await price_client.post(
+            url, json={**payload, "price_usd": submitted_usd}
+        )
+
+        assert invalid.status_code == 422, invalid.text
+        assert invalid.json()["error"] == "validation_error"
+        assert "price_usd" in invalid.json()["message"]
+        assert (
+            f"price_usd mismatch: source={payload['source']} "
+            f"external_id={payload['external_id']} currency={currency} "
+            f"price={price} price_usd={submitted_usd} expected_usd={expected_usd}"
+        ) in caplog.messages
+
+    valid = await price_client.post(url, json={**payload, "price_usd": expected_usd})
+    assert valid.status_code == 201, valid.text
+
+
+@pytest.mark.anyio
+async def test_price_survives_http_json(price_client, listing_data):
+    url = "/api/v1/listings"
+    price = Decimal("9007199254740992.25")
+    data = {**listing_data, "price": price, "price_usd": 9007199254740992}
+
+    created = await price_client.post(
+        url,
+        content=simplejson.dumps(data, use_decimal=True),
+        headers={"Content-Type": "application/json"},
+    )
+    assert created.status_code == 201, created.text
+
+    detail = await price_client.get(f"{url}/{created.json()['id']}")
+    assert detail.status_code == 200
+    assert json.loads(detail.content, parse_float=Decimal)["price"] == price
+
+
+@pytest.mark.anyio
+async def test_duplicate_after_rate_change(price_client, pg_engine, listing_data):
+    url = "/api/v1/listings"
+    async with pg_engine.begin() as connection:
+        await connection.execute(
+            text("INSERT INTO core.currencies (code, rate_to_usd) VALUES ('TST', 0.25)")
+        )
+
+    payload = {**listing_data, "currency": "TST", "price": 40, "price_usd": 10}
+    created = await price_client.post(url, json=payload)
+    assert created.status_code == 201, created.text
+    listing_id = created.json()["id"]
+
+    async with pg_engine.begin() as connection:
+        await connection.execute(
+            text("UPDATE core.currencies SET rate_to_usd = 0.50 WHERE code = 'TST'")
+        )
+
+    repeat = await price_client.post(url, json=payload)
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json() == {"id": listing_id, "created": False}
+
+    detail = await price_client.get(f"{url}/{listing_id}")
+    assert detail.status_code == 200
+    assert detail.json()["price_usd"] == 10
+
+    async with pg_engine.connect() as connection:
+        event_count = await connection.scalar(
+            text("""
+                SELECT count(*) FROM core.outbox_events
+                WHERE listing_id = :id AND kind = 'listing_new'
+            """),
+            {"id": listing_id},
+        )
+    assert event_count == 1
+
+    new_listing = {**payload, "external_id": f"{payload['external_id']}-new"}
+    invalid = await price_client.post(url, json=new_listing)
+    assert invalid.status_code == 422, invalid.text
+    assert "price_usd" in invalid.json()["message"]
+
+
+@pytest.mark.anyio
+async def test_unknown_currency_returns_422(price_client, listing_data):
+    response = await price_client.post(
+        "/api/v1/listings", json={**listing_data, "currency": "ZZZ"}
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"] == "validation_error"
+    assert "валют" in response.json()["message"]

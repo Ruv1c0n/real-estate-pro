@@ -16,7 +16,7 @@ My part of the project: the Go notifier (Telegram Bot API, Redis Streams), the T
 
 | Component | Stack / port | Purpose |
 |---|---|---|
-| `core-api` | Python, FastAPI, SQLAlchemy (Alembic planned) / 8000 | Listings, search, reference data, cache, outbox, event publishing |
+| `core-api` | Python, FastAPI, SQLAlchemy, Alembic / 8000 | Listings, search, reference data, cache, outbox, event publishing |
 | `collector` | Python, httpx, Jinja2, HTMX / 8001 | API adapter, mock data, normalization, delivery, web routes |
 | `notifier` | Go, go-redis, Telegram Bot API / 8080 | Users, subscriptions, Streams, delivery jobs and notifications |
 | `postgres` | PostgreSQL / 5432 | Schemas `core` and `notifier` |
@@ -85,7 +85,7 @@ Without a token, notifier writes matches to stdout. In the current Compose, `MOC
 
 Once the skeleton is up:
 
-- `http://localhost:8000` — core-api skeleton: `/health`, `/health/live` and `/health/ready` endpoints are served; the listings API and reference data are not implemented yet.
+- `http://localhost:8000` — core-api: `/health`, `/health/live` and `/health/ready` are served, as well as the listings API (POST/GET with filters, PostgreSQL-backed store, outbox publisher) and reference data; the Redis listing cache is pending (PR #138).
 - `http://localhost:8001` — collector placeholder: an HTTP server is running; the real application is not implemented yet.
 - `http://localhost:8080/health` — notifier health check: Redis and Core API reference data availability, delivery mode (telegram/log).
 - `http://localhost:8080/health/ready` — readiness check: 200 only when Redis, Core API reference data and, in db mode, PostgreSQL are available; otherwise 503 with the same JSON body.
@@ -202,6 +202,32 @@ Delivery:
 | `/unsubscribe <id>` | Remove one of your subscriptions |
 | `/stop` | Delete the user, subscriptions, journal and deferred jobs |
 
+## Scaling boundaries (single-instance assumptions)
+
+The spec targets one instance per service; parts of the delivery correctness
+rely on that. Known single-instance assumptions (each documented in code):
+
+- **notifier — exactly one instance**: delivery claim is in-process
+  (`chatLocks`/`inFlight` in `notify.go`), the deferred-queue flusher assumes
+  a single runner, and the stream reaper has no leader election. Two
+  instances would double-deliver; the journal dedup would catch it, but
+  users would see duplicate messages.
+- **core-api** — the outbox worker uses `FOR UPDATE SKIP LOCKED` (it would
+  survive N workers) but is designed for one; the listing dedup itself is
+  DB-level and instance-agnostic. Reference-data caching (when enabled) is
+  in-process per instance — with N instances the Redis `cache:version`
+  invalidation path must be verified and documented (card 08-А follow-up,
+  ФТ-2.4).
+- **collector** — "no parallel cycles of one source" (FT-1.4) is enforced
+  in-process.
+- **Telegram** — long polling assumes a single consumer; webhook + queue is
+  the multi-instance path.
+
+If a second instance ever becomes a requirement: move the delivery claim to
+the DB level (`claimed_at` + `UPDATE ... RETURNING`), add advisory-lock
+leader election for the reaper/flusher, and a distributed lock for collector
+cycles.
+
 ## Team
 
 | Member | Responsibility |
@@ -216,6 +242,7 @@ Delivery:
 - [Real_Estate_Pro_TZ.pdf](docs/Real_Estate_Pro_TZ.pdf) — the requirements spec (numbered: ФТ-x.x functional, НФТ-x non-functional).
 - [docs/contracts.md](docs/contracts.md) — the actual inter-service contracts (Redis Streams, reference data, outbox). In case of any conflict with this README, contracts.md wins.
 - [Contributing](CONTRIBUTING.md) — branch/commit conventions, CI and the spec's change-control rules.
+- [docs/incident-runbook.md](docs/incident-runbook.md) — symptom → diagnosis → action playbook for on-call (card 09).
 - Per-service docs: [notifier](notifier/README.md), [core-api](core-api/README.md), [collector](collector/README.md).
 - Repo-level CI/CD: [.github/CICD.md](.github/CICD.md) — workflows, link guard, PR template, Dependabot.
 
