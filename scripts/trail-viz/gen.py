@@ -89,14 +89,22 @@ def block(origin_x, fids):
             pos[si] = (fx + rr * math.cos(ang), fy + rr * math.sin(ang))
     return max(col_h), max_x
 
-scope_files = {
-    "notifier": sorted(f for f in file_ids if f.startswith("notifier")),
-    "core-api": sorted(f for f in file_ids if f.startswith("core-api")),
-}
+# Скоупы = все топ-уровневые каталоги репо (notifier, core-api, collector,
+# mock-avito, scripts, …). notifier/core-api — первыми, остальные по алфавиту.
+# Каждый скоуп — свой блок слева направо; узлы вне списков ниже остаются в
+# (0,0), поэтому списки обязаны покрывать все файлы — проверка в конце.
+scope_files: dict[str, list[str]] = {}
+for f in file_ids:
+    scope_files.setdefault(f.split("/")[0], []).append(f)
+scope_order = ([s for s in ("notifier", "core-api") if s in scope_files]
+               + sorted(s for s in scope_files if s not in ("notifier", "core-api")))
 pos = np.zeros((N, 2))
-y0 = 60
-h1, xmax1 = block(80, scope_files["notifier"])
-h2, xmax2 = block(xmax1 + 160, scope_files["core-api"])
+scope_heights = []
+xmax2 = 80
+for si, sc in enumerate(scope_order):
+    h_sc, xmax2 = block(80 if si == 0 else xmax2 + 160, sorted(scope_files[sc]))
+    scope_heights.append(h_sc)
+    print(f"  scope {sc}: files={len(scope_files[sc])} h={h_sc} xmax={xmax2}")
 
 # сироты без contains-ребра — в отдельную ячейку справа
 if orphan_syms:
@@ -116,13 +124,22 @@ for parent, kids in per_parent.items():
         pos[ki] = (px + 30 * math.cos(ang), py + 30 * math.sin(ang))
 
 AREA_W = max(xmax2, 2600) + 320 if orphan_syms else max(xmax2, 2600)
-AREA_H = max(h1, h2, 1000) + 120
+AREA_H = max(max(scope_heights), 1000) + 120
 
 # --- контроль качества раскладки ---
+# Guard против регрессии «узлы слетели в угол»: любой файл и любой символ
+# обязаны получить координаты; не покрытый скоупом узел остаётся в (0,0).
+unplaced = [nodes[i]["id"] for i in range(N) if pos[i][0] == 0 and pos[i][1] == 0]
+if unplaced:
+    print(f"FAIL: {len(unplaced)} узлов не получили координаты, например:")
+    for nid in unplaced[:10]:
+        print(f"  {nid}")
+    sys.exit(1)
 D = np.sqrt(((pos[:, None, :] - pos[None, :, :]) ** 2).sum(-1))
 off = D + np.eye(N) * 1e9
 print(f"layout: min pair dist={off.min():.1f}px  median={np.median(off):.0f}px")
-for sc, mask in (("notifier", scope_left), ("core-api", ~scope_left)):
+for sc in scope_order:
+    mask = np.array([n["id"].split("/")[0] == sc for n in nodes])
     if mask.any():
         print(f"  {sc}: x [{pos[mask,0].min():.0f}..{pos[mask,0].max():.0f}]  "
               f"y [{pos[mask,1].min():.0f}..{pos[mask,1].max():.0f}]")

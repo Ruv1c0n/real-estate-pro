@@ -1,6 +1,7 @@
 import asyncio
 import json
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -63,6 +64,65 @@ async def test_publish_listing_event_propagates_error_and_allows_retry(payload):
     stream, fields = first.args
     assert stream == "listings.new"
     assert json.loads(fields["data"])["event_id"] == payload["event_id"]
+
+
+@pytest.mark.anyio
+async def test_worker_backs_off_failed_redis_operations_independently(
+    payload, caplog, monkeypatch
+):
+    stop = asyncio.Event()
+    store = AsyncMock()
+    redis = AsyncMock()
+    now = 0.0
+    published_at = []
+    invalidation_attempts = []
+
+    async def advance_time(waiting, *, timeout):
+        nonlocal now
+        waiting.close()
+        now += timeout
+        if now >= 130:
+            stop.set()
+        raise TimeoutError
+
+    monkeypatch.setattr("app.outbox.monotonic", lambda: now, raising=False)
+    monkeypatch.setattr(
+        "app.outbox.asyncio",
+        SimpleNamespace(wait_for=advance_time, timeout=asyncio.timeout),
+    )
+
+    redis.xadd.side_effect = [RedisConnectionError("stream unavailable"), "1-0"]
+    redis.incr.side_effect = [RedisConnectionError("cache unavailable")] * 7 + [
+        1,
+        RedisConnectionError("cache unavailable again"),
+    ]
+
+    async def publish_next(publish):
+        if now == 0 or (now >= 2 and not published_at):
+            await publish(payload)
+            published_at.append(now)
+            return True
+        return False
+
+    async def invalidate_next(invalidate):
+        invalidation_attempts.append(now)
+        if len(invalidation_attempts) == 10:
+            stop.set()
+            return False
+        await invalidate()
+        return True
+
+    store.publish_next.side_effect = publish_next
+
+    await run_outbox_worker(store, redis, stop, invalidate_next=invalidate_next)
+
+    assert published_at == [2]
+    assert invalidation_attempts == [0, 1, 3, 7, 15, 31, 61, 91, 91, 92]
+    assert [r.getMessage() for r in caplog.records if r.name == "app.outbox"] == [
+        "Outbox publish failed: stream unavailable",
+        "Outbox cache_invalidate failed: cache unavailable",
+        "Outbox cache_invalidate failed: cache unavailable",
+    ]
 
 
 @pytest.mark.anyio

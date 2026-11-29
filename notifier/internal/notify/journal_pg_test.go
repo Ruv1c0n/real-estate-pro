@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 
 	"notifier/internal/model"
 	"notifier/internal/store"
+	"notifier/internal/testpg"
 )
 
 var (
@@ -33,19 +33,14 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 
+	// testpg.Setup подключается и накатывает все миграции; при ошибке он
+	// закрывает пул сам, иначе закрытие за TestMain (после m.Run).
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := testpg.Setup(ctx, dsn)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "pg tests: connect: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	if err := pool.Ping(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "pg tests: ping: %v\n", err)
-		pool.Close()
-		os.Exit(1)
-	}
-
-	applyMigration(ctx, pool)
 
 	testDSN = dsn
 	testPool = pool
@@ -53,46 +48,6 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	pool.Close()
 	os.Exit(code)
-}
-
-// applyMigration применяет notifier/migrations/0001_init.sql одним Exec
-// (внутри файла есть собственные BEGIN/COMMIT). Повторный запуск для тестов
-// не фатален: «already exists» означает, что схема уже применена.
-//
-// Параллельные пакеты go test (notify, store) накатывают 0001 в одну БД
-// одновременно; даже с IF NOT EXISTS конкурентный CREATE TABLE даёт
-// pg_type duplicate key, который проверкой «already exists» не ловится.
-// Сериализуем через advisory-лок на одном соединении из пула.
-func applyMigration(ctx context.Context, pool *pgxpool.Pool) {
-	sql, err := os.ReadFile("../../migrations/0001_init.sql")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "pg tests: read migration: %v\n", err)
-		os.Exit(1)
-	}
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "pg tests: acquire: %v\n", err)
-		pool.Close()
-		os.Exit(1)
-	}
-	defer conn.Release()
-	const migrationLock = 0x6e6f7469 // произвольный ключ: "noti"
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLock); err != nil {
-		fmt.Fprintf(os.Stderr, "pg tests: advisory lock: %v\n", err)
-		pool.Close()
-		os.Exit(1)
-	}
-	defer func() {
-		if _, err := conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLock); err != nil {
-			fmt.Fprintf(os.Stderr, "pg tests: advisory unlock: %v\n", err)
-		}
-	}()
-	if _, err := conn.Exec(ctx, string(sql)); err != nil &&
-		!strings.Contains(err.Error(), "already exists") {
-		fmt.Fprintf(os.Stderr, "pg tests: apply migration: %v\n", err)
-		pool.Close()
-		os.Exit(1)
-	}
 }
 
 // newTestJournal даёт PgJournal на чистой схеме: TRUNCATE notifier.users
@@ -143,12 +98,12 @@ func TestPgJournalRecordTwiceSingleRow(t *testing.T) {
 
 	ctx := context.Background()
 	e := testEvent(1)
-	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeTelegram); err != nil {
+	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeTelegram, ""); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	// Повторная запись (перепубликация события, at-least-once) обновляет
 	// строку, а не добавляет новую — UNIQUE (chat_id, listing_id).
-	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusUnknown, ModeTelegram); err != nil {
+	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusUnknown, ModeTelegram, ""); err != nil {
 		t.Fatalf("повторный Record: %v", err)
 	}
 
@@ -166,6 +121,61 @@ func TestPgJournalRecordTwiceSingleRow(t *testing.T) {
 	}
 }
 
+// TestPgJournalRecordReason — reason (ТЗ 4.3 «постоянные ошибки сохраняются
+// с причиной», колонка reason из миграции 0003): при unknown текст причины
+// сохраняется, при sent пустая причина пишется NULL (CHECK 0003 допускает
+// reason только для финальных неуспехов), upsert обновляет reason вместе
+// со статусом.
+func TestPgJournalRecordReason(t *testing.T) {
+	j := newTestJournal(t)
+	mustAddUser(t, 100)
+
+	ctx := context.Background()
+	e := testEvent(1)
+	wantReason := "telegram send: connection reset by peer"
+	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusUnknown, ModeTelegram, wantReason); err != nil {
+		t.Fatalf("Record unknown: %v", err)
+	}
+	var gotReason *string
+	if err := testPool.QueryRow(ctx,
+		"SELECT reason FROM notifier.notifications_log WHERE chat_id = $1 AND listing_id = $2",
+		100, e.ID).Scan(&gotReason); err != nil {
+		t.Fatalf("select reason: %v", err)
+	}
+	if gotReason == nil || *gotReason != wantReason {
+		t.Errorf("reason = %v, want %q", gotReason, wantReason)
+	}
+
+	// Повторная запись той же пары (unknown) обновляет reason.
+	nextReason := "telegram send: timeout"
+	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusUnknown, ModeTelegram, nextReason); err != nil {
+		t.Fatalf("повторный Record unknown: %v", err)
+	}
+	if err := testPool.QueryRow(ctx,
+		"SELECT reason FROM notifier.notifications_log WHERE chat_id = $1 AND listing_id = $2",
+		100, e.ID).Scan(&gotReason); err != nil {
+		t.Fatalf("select reason после upsert: %v", err)
+	}
+	if gotReason == nil || *gotReason != nextReason {
+		t.Errorf("reason после upsert = %v, want %q", gotReason, nextReason)
+	}
+
+	// Запись другой пары со статусом sent: reason пустой — в БД NULL
+	// (CHECK 0003 не допускает reason вне unknown/failed).
+	e2 := testEvent(2)
+	if err := j.Record(ctx, 100, e2.ID, e2.EventID, e2, StatusSent, ModeTelegram, ""); err != nil {
+		t.Fatalf("Record sent: %v", err)
+	}
+	if err := testPool.QueryRow(ctx,
+		"SELECT reason FROM notifier.notifications_log WHERE chat_id = $1 AND listing_id = $2",
+		100, e2.ID).Scan(&gotReason); err != nil {
+		t.Fatalf("select reason sent: %v", err)
+	}
+	if gotReason != nil {
+		t.Errorf("reason для sent = %q, want NULL", *gotReason)
+	}
+}
+
 func TestPgJournalSent(t *testing.T) {
 	j := newTestJournal(t)
 	mustAddUser(t, 100)
@@ -176,7 +186,7 @@ func TestPgJournalSent(t *testing.T) {
 		t.Fatalf("Sent до Record = %v, %v; want false, nil", sent, err)
 	}
 
-	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeLog); err != nil {
+	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeLog, ""); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if sent, err := j.Sent(ctx, e.ID, 100); err != nil || !sent {
@@ -229,7 +239,7 @@ func TestPgJournalPayloadRoundTrip(t *testing.T) {
 		URL:       "https://example.com/1",
 		CreatedAt: time.Date(2026, 10, 28, 10, 0, 0, 0, time.UTC),
 	}
-	if err := j.Record(ctx, 100, want.ID, want.EventID, want, StatusSent, ModeTelegram); err != nil {
+	if err := j.Record(ctx, 100, want.ID, want.EventID, want, StatusSent, ModeTelegram, ""); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 

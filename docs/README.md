@@ -11,6 +11,11 @@
 | [db-quickstart-for-devs.md](db-quickstart-for-devs.md) | Быстрый старт разработчика с PostgreSQL (PR #83). |
 | [er-diagram.md](er-diagram.md) | ER-диаграмма схемы `core` (ТЗ 6.1, PR #86): сущности и связи по Alembic-миграциям. |
 | [er-diagram-notifier.md](er-diagram-notifier.md) | ER-диаграмма схемы `notifier` (ТЗ 6.1, issue #120): сущности и связи по SQL-миграциям notifier. |
+| [query-analysis.md](query-analysis.md) | Анализ запросов и индексов схемы `core` (ТЗ 6.1, PR #84): типовые запросы, планы, pgbench. |
+| [qa/e2e-protocol.md](qa/e2e-protocol.md) | Протокол приёмки: сквозной прогон и замеры НФТ-10/11 (issue #20). |
+| [qa/nft10-report.md](qa/nft10-report.md) | Отчёт приёмочного замера НФТ-10 (p95 GET списка, с кэшем/без). |
+| [qa/nft11-report.md](qa/nft11-report.md) | Отчёт приёмочного замера НФТ-11 (p95 доставки notifier). |
+| [qa/demo-script.md](qa/demo-script.md) | Сценарий демонстрации проекта. |
 
 ## Правила изменений (ТЗ 6.5, кратко)
 
