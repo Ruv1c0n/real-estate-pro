@@ -1,0 +1,15 @@
+<div class="field" id="city-field">
+  <label for="city">Город</label>
+  <select id="city" name="city" {% if not selected_country %}disabled{% endif %}>
+    {% if not selected_country %}
+    <option value="">Сначала выберите страну</option>
+    {% else %}
+    <option value="">Все города ({{ selected_country }})</option>
+    {% for c in cities %}
+    <option value="{{ c.name }}" {% if selected_city == c.name %}selected{% endif %}>
+      {{ c.name }}
+    </option>
+    {% endfor %}
+    {% endif %}
+  </select>
+</div>

@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+
+{% block title %}
+  {% if listing %}{{ listing.title or ("Объявление #" ~ listing.id) }}{% else %}Объявление{% endif %} — Real Estate Pro
+{% endblock %}
+
+{% block content %}
+<p style="margin: 0 0 18px;">
+  <a href="{{ back_url }}" class="btn btn-secondary">← Назад к списку</a>
+</p>
+
+{% if not_found %}
+<div class="empty-state">
+  <h1>Объявление не найдено</h1>
+  <p>Запись с таким идентификатором отсутствует или была удалена в Core API.</p>
+  <a href="{{ back_url }}" class="btn btn-primary">Вернуться к каталогу</a>
+</div>
+{% elif api_error %}
+<div class="alert alert-error" role="alert">
+  <p class="alert-title">Ошибка загрузки карточки</p>
+  <p class="alert-text">{{ api_error }}</p>
+</div>
+{% elif listing %}
+{% set photos = safe_photo_urls(listing.photos) %}
+{% set external_url = safe_external_url(listing.url) %}
+
+{% if listing.source == "mock" %}
+<div class="alert" role="note" style="background: #fef3c7; border-color: #fde68a; color: #92400e;">
+  <p class="alert-title">Синтетическое объявление (source=mock)</p>
+  <p class="alert-text">
+    Карточка сформирована из тестового набора данных для демонстрации и проверки фильтров.
+  </p>
+</div>
+{% endif %}
+
+<div class="detail-layout">
+  <div class="detail-card">
+    <div class="card-media" style="border-radius: 8px; margin-bottom: 18px;">
+      {% if photos %}
+      <img src="{{ photos[0] }}" alt="{{ listing.title or 'Фото объекта' }}" referrerpolicy="no-referrer">
+      {% else %}
+      <div class="media-fallback">
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M3 10.5L12 3l9 7.5" />
+          <path d="M5 9.5V20h14V9.5" />
+          <path d="M9 20v-6h6v6" />
+        </svg>
+        <span>Фотографии не переданы источником · {{ listing.city }}, {{ listing.country }}</span>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="card-meta" style="margin-bottom: 8px;">
+      ID #{{ listing.id }} · {{ deal_labels.get(listing.deal_type, listing.deal_type) }} · {{ listing.source }}
+    </div>
+    <h1 class="page-title" style="font-size: 24px;">
+      {{ listing.title or ("Объявление #" ~ listing.id) }}
+    </h1>
+
+    {% if listing.address %}
+    <p class="page-subtitle">{{ listing.city }}, {{ listing.country }} — {{ listing.address }}</p>
+    {% else %}
+    <p class="page-subtitle">{{ listing.city }}, {{ listing.country }}</p>
+    {% endif %}
+
+    {% if listing.description %}
+    <div class="detail-description">{{ listing.description }}</div>
+    {% endif %}
+  </div>
+
+  <aside class="detail-card">
+    <div class="price-usd tabular" style="font-size: 26px;">
+      {{ listing.price_usd|fmt_price("USD") }}
+    </div>
+    {% if listing.currency != "USD" %}
+    <div class="price-orig tabular" style="margin-top: 4px;">
+      В валюте источника: {{ listing.price|fmt_price(listing.currency) }}
+    </div>
+    {% endif %}
+
+    <table class="specs-table">
+      <tbody>
+        <tr>
+          <th>Тип сделки</th>
+          <td>{{ deal_labels.get(listing.deal_type, listing.deal_type) }}</td>
+        </tr>
+        <tr>
+          <th>Локация</th>
+          <td>{{ listing.city }}, {{ listing.country }}</td>
+        </tr>
+        <tr>
+          <th>Комнаты</th>
+          <td>{{ listing.rooms|fmt_rooms }}</td>
+        </tr>
+        <tr>
+          <th>Площадь</th>
+          <td class="tabular">{% if listing.area_m2 %}{{ listing.area_m2 }} м²{% else %}—{% endif %}</td>
+        </tr>
+        <tr>
+          <th>Этаж</th>
+          <td class="tabular">{% if listing.floor is not none %}{{ listing.floor }}{% else %}—{% endif %}</td>
+        </tr>
+        <tr>
+          <th>Источник</th>
+          <td>{{ listing.source }} ({{ listing.external_id }})</td>
+        </tr>
+        <tr>
+          <th>Опубликовано</th>
+          <td class="tabular">{{ listing.published_at or listing.created_at }}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    {% if external_url %}
+    <a
+      href="{{ external_url }}"
+      target="_blank"
+      rel="noopener noreferrer"
+      class="btn btn-primary"
+      style="width: 100%;"
+    >
+      Открыть объявление в источнике ↗
+    </a>
+    {% else %}
+    <p class="card-meta">Внешняя ссылка недоступна или отклонена проверкой схемы URL.</p>
+    {% endif %}
+  </aside>
+</div>
+{% endif %}
+{% endblock %}
