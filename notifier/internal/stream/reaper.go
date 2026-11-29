@@ -7,7 +7,7 @@ package stream
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"log"
 	"time"
 )
 
@@ -43,7 +43,7 @@ func DefaultCleanupInterval() time.Duration { return cleanupInterval }
 func (r *Reaper) Run(ctx context.Context) {
 	t := time.NewTicker(r.interval)
 	defer t.Stop()
-	slog.Info("stream reaper: cleanup interval", "interval", r.interval.String())
+	log.Printf("stream reaper: cleanup every %s", r.interval)
 	for {
 		select {
 		case <-ctx.Done():
@@ -51,11 +51,11 @@ func (r *Reaper) Run(ctx context.Context) {
 		case <-t.C:
 			n, boundary, err := r.CleanOnce(ctx)
 			if err != nil {
-				slog.Warn("stream reaper: cleanup pass failed", "error", err)
+				log.Printf("stream reaper: %v", err)
 				continue
 			}
 			if n > 0 {
-				slog.Info("stream reaper: deleted confirmed records", "count", n, "boundary", boundary)
+				log.Printf("stream reaper: deleted %d confirmed records (boundary %s)", n, boundary)
 			}
 		}
 	}
