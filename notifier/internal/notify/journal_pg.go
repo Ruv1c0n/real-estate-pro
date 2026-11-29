@@ -38,23 +38,27 @@ func (j *PgJournal) Sent(ctx context.Context, listingID, chatID int64) (bool, er
 }
 
 // Record фиксирует доставку со статусом ('sent' при успехе отправки,
-// 'unknown' при ошибке). Повторная запись той же пары (пользователь,
-// объявление) обновляет статус и sent_at — вторую строку UNIQUE не пускает,
-// поэтому двойная доставка события дубля не создаёт.
-func (j *PgJournal) Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode string) error {
+// 'unknown' при ошибке с текстом причины в reason). Повторная запись той же
+// пары (пользователь, объявление) обновляет статус, reason и sent_at —
+// вторую строку UNIQUE не пускает, поэтому двойная доставка события дубля
+// не создаёт.
+func (j *PgJournal) Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode, reason string) error {
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return fmt.Errorf("journal payload: %w", err)
 	}
 	// sent_at обязателен сразу при вставке: CHECK notifications_log_sent_at_chk
 	// требует его для статусов sent/unknown.
+	// reason (миграция 0003, ТЗ 4.3) — только для финальных неуспехов
+	// unknown/failed; пустая строка пишется NULL, чтобы CHECK не нарушался
+	// для sent/deferred.
 	if _, err := j.pool.Exec(ctx, `
 		INSERT INTO notifier.notifications_log
-			(chat_id, listing_id, event_id, status, mode, payload, sent_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
+			(chat_id, listing_id, event_id, status, mode, payload, reason, sent_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), now())
 		ON CONFLICT (chat_id, listing_id)
-		DO UPDATE SET status = EXCLUDED.status, sent_at = now()`,
-		chatID, listingID, eventID, status, mode, payload); err != nil {
+		DO UPDATE SET status = EXCLUDED.status, sent_at = now(), reason = EXCLUDED.reason`,
+		chatID, listingID, eventID, status, mode, payload, reason); err != nil {
 		return fmt.Errorf("journal record: %w", err)
 	}
 	return nil
