@@ -37,7 +37,7 @@ class CitySpec:
     sale_base_usd: int
 
 
-# 5 стран и 10 городов из 0001_core_schema.py + расширенный список алиасов (ТЗ 3.4, 3.7).
+# 5 стран и 10 городов из 0001_core_schema.py + алиасы (ТЗ 3.4, 3.7).
 CITY_SPECS: tuple[CitySpec, ...] = (
     CitySpec(
         country="BY",
@@ -93,7 +93,13 @@ CITY_SPECS: tuple[CitySpec, ...] = (
             "ул. Рубинштейна",
             "Петроградская набережная",
         ),
-        aliases=("санкт-петербург", "спб", "питер", "st petersburg", "saint petersburg"),
+        aliases=(
+            "санкт-петербург",
+            "спб",
+            "питер",
+            "st petersburg",
+            "saint petersburg",
+        ),
         rent_base_usd=680,
         sale_base_usd=132000,
     ),
@@ -200,7 +206,7 @@ def compute_price_usd(price: Decimal, currency: str) -> int:
 
 
 def generate_mock_listings(count: int = 550, seed: int = 42) -> list[dict[str, Any]]:
-    """Генерирует детерминированный синтетический дамп (≥500 объектов, 5 стран, 10 городов)."""
+    """Генерирует синтетический дамп (≥500 объектов, 5 стран, 10 городов)."""
     if count < 500:
         raise ValueError("Синтетический дамп по ТЗ 3.4 должен содержать ≥500 объектов")
 
@@ -219,12 +225,16 @@ def generate_mock_listings(count: int = 550, seed: int = 42) -> list[dict[str, A
         )
         floor = rng.randint(1, 18)
 
-        # Часть цен — в локальной валюте, часть — в USD/EUR (для проверки конвертации ТЗ 3.2).
+        # Часть цен — в локальной валюте, часть — в USD/EUR (проверка ТЗ 3.2).
         currency_choices = (spec.currency, spec.currency, "USD", "EUR")
         currency = rng.choice(currency_choices)
 
         base_usd = spec.rent_base_usd if deal_type == "rent" else spec.sale_base_usd
-        room_factor = Decimal("0.78") if rooms == 0 else Decimal("0.85") + Decimal(rooms) * Decimal("0.28")
+        room_factor = (
+            Decimal("0.78")
+            if rooms == 0
+            else Decimal("0.85") + Decimal(rooms) * Decimal("0.28")
+        )
         jitter = Decimal(str(round(rng.uniform(0.85, 1.35), 2)))
         target_usd = Decimal(base_usd) * room_factor * jitter
 
@@ -246,9 +256,8 @@ def generate_mock_listings(count: int = 550, seed: int = 42) -> list[dict[str, A
             f"Этаж {floor}, общая площадь {area_val} м². {highlight}"
         )
 
-        published_at = (base_time - timedelta(minutes=idx * 17)).isoformat().replace(
-            "+00:00", "Z"
-        )
+        published_dt = base_time - timedelta(minutes=idx * 17)
+        published_at = published_dt.isoformat().replace("+00:00", "Z")
         external_id = f"seed-{idx:06d}"
 
         items.append(

@@ -59,7 +59,9 @@ class CoreApiClient:
                 payload = response.json()
                 if isinstance(payload, dict):
                     error_code = str(payload.get("error") or error_code)
-                    message = str(payload.get("message") or payload.get("detail") or message)
+                    message = str(
+                        payload.get("message") or payload.get("detail") or message
+                    )
             except ValueError:
                 pass
             raise CoreApiError(
@@ -88,13 +90,21 @@ class CoreApiClient:
         clean = {k: v for k, v in params.items() if v is not None and v != ""}
         data = await self._get_json("/api/v1/listings", params=clean)
         if not isinstance(data, dict):
-            raise CoreApiError(502, "invalid_payload", "Неожиданный формат списка объявлений.")
+            raise CoreApiError(
+                502,
+                "invalid_payload",
+                "Неожиданный формат списка объявлений.",
+            )
         return data
 
     async def get_listing(self, listing_id: int) -> dict[str, Any]:
         data = await self._get_json(f"/api/v1/listings/{listing_id}")
         if not isinstance(data, dict):
-            raise CoreApiError(502, "invalid_payload", "Неожиданный формат карточки объявления.")
+            raise CoreApiError(
+                502,
+                "invalid_payload",
+                "Неожиданный формат карточки объявления.",
+            )
         return data
 
     async def list_countries(self) -> list[dict[str, Any]]:

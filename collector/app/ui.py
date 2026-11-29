@@ -57,7 +57,8 @@ def safe_photo_urls(photos: list[str] | None) -> list[str]:
 def format_price(value: Any, currency: str | None = None) -> str:
     try:
         num = float(value)
-        formatted = f"{num:,.0f}".replace(",", " ") if num.is_integer() else f"{num:,.2f}".replace(",", " ")
+        raw = f"{num:,.0f}" if num.is_integer() else f"{num:,.2f}"
+        formatted = raw.replace(",", " ")
     except (TypeError, ValueError):
         formatted = str(value)
     return f"{formatted} {currency}" if currency else formatted
@@ -231,7 +232,8 @@ async def listings_page(
             pass
 
     total_pages = max(ceil(total / filters["size"]), 1) if total > 0 else 1
-    query_str = urlencode({k: v for k, v in filters.items() if v is not None and v != ""})
+    clean_filters = {k: v for k, v in filters.items() if v is not None and v != ""}
+    query_str = urlencode(clean_filters)
 
     context = {
         "filters": filters,
