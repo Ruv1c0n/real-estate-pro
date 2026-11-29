@@ -1,29 +1,29 @@
 # Graph Report - real-estate-pro  (2026-11-29)
 
 ## Corpus Check
-- 124 files · ~87,803 words
+- 135 files · ~94,275 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 13 file(s) not represented in the graph (top: (none) 10, .example 1, .ini 1)
 
 ## Summary
-- 1689 nodes · 4082 edges · 121 communities (90 shown, 31 thin omitted)
-- Extraction: 85% EXTRACTED · 15% INFERRED · 0% AMBIGUOUS · INFERRED: 610 edges (avg confidence: 0.85)
+- 1885 nodes · 4672 edges · 126 communities (92 shown, 34 thin omitted)
+- Extraction: 85% EXTRACTED · 15% INFERRED · 0% AMBIGUOUS · INFERRED: 678 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `995fb05e`
+- Built from commit: `80df66f2`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - main.go
 - ListingFilters
-- testing.T
-- health.py
-- error_handlers.py
-- jobs
-- env
-- Telegram Bot Handlers
+- context.Context
+- Core API Health
+- test_listing_filters_http.py
+- Notifier CI Workflow
+- steps
+- Bot
 - Stream Consumer & Claim
 - Telegram API Client
 - Dependabot Config
@@ -64,69 +64,73 @@
 - Notifier Compose Service
 - Russian README
 - .XLen
-- postgres_test.go
+- htmx.min.js
+- testing.T
+- sql-to-er.py
+- Event
 - test_postgres_listing_store.py
 - postgres
-- context.Context
-- test_listings_http.py
-- listings.py
-- Event
+- core-api/app/main.py
 - in_memory_listing_store.py
-- test_listing_store.py
+- listings.py
+- bot_test.go
 - outbox.py
-- main.py
-- sync.Mutex
+- test_listing_store.py
+- postgres_test.go
+- test_listings_http.py
+- model_test.go
+- ui.py
+- test_ui.py
 - DeferredJob
-- parse_alter_table
-- conftest.py
-- Settings
-- reference_data.py
-- asyncio
-- 2. Сценарии
 - ListingCreate
+- test_reference_data.py
+- migrate.go
+- reference_data.py
+- 2. Сценарии
+- dicts/client_test.go
+- main
+- CoreApiClient
 - db-roles-setup
-- sql-to-er.py
-- graphify-pages.yml
-- json
-- listing_body_limit.py
-- test_health.py
-- test_listing_filters_http.py
-- steps
-- python-ci.yml
+- db-backup-restore.md
+- newMux
+- test_config.py
+- collector
 - Reaper
 - runConsumer
-- test_lifespan.py
+- mock_data.py
 - docs/README.md
-- content_hash
-- with
+- graphify-pages.yml
+- env
+- pytest
 - smoke-flow.sh
 - Таблицы
+- Быстрый старт по схеме core — для разработчиков
 - ci.yml
 - reaper_test.go
 - notifier-p95.sh — p95 доставки уведомлений (НФТ-11)
-- db-backup-restore.md
-- Быстрый старт по схеме core — для разработчиков
 - CICD.md
 - docs-links.yml
-- check_postgres
-- postgres
-- notifier
-- test_migrations.py
+- conftest.py
+- collector/app/main.py
 - Отчёт приёмочного замера НФТ-11 (p95 задержки доставки)
+- on
 - steps
-- collector
+- with
+- on
+- telegram/client.go
+- gen.py
+- notifier
 - Проект схемы `core`
 - core-api
 - x-core-postgres
 - Демо-сценарий сдачи (черновик Даниила; порядок показа согласуется с командой)
-- .Allow
 - db-roles-setup.sh
-- .DropChatJobs
 - Feature branch workflow
-- sqlalchemy
-- Резервное копирование и проверка восстановления
-- redis
-- env
+- Settings
+- python-ci.yml
+- jobs
+- strategy
+- syncBuf
 - .XRange
 - notifier-p95.sh
 - ui-headless.sh
@@ -139,20 +143,20 @@
 2. `testEvent()` - 46 edges
 3. `NewDispatcher()` - 37 edges
 4. `NewMemory()` - 35 edges
-5. `ListingCreate` - 31 edges
-6. `Event` - 29 edges
-7. `InMemoryListingStore` - 27 edges
-8. `PostgresListingStore` - 26 edges
-9. `mustAddUser()` - 25 edges
-10. `Subscription` - 24 edges
+5. `re()` - 32 edges
+6. `oe()` - 31 edges
+7. `ListingCreate` - 31 edges
+8. `Event` - 29 edges
+9. `ae()` - 27 edges
+10. `InMemoryListingStore` - 27 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Наблюдение: диспетчер читает все подписки на каждое событие` --references--> `MatchAll()`  [INFERRED]
-  docs/query-analysis.md → notifier/internal/model/subscription.go
 - `Дедупликация (ТЗ 3.3) — контракт для реализации` --references--> `content_hash()`  [INFERRED]
   docs/db-quickstart-for-devs.md → scripts/db/gen-analysis-data.py
 - `S3. Полный поток (ТЗ 4.4)` --references--> `content_hash()`  [INFERRED]
   docs/qa/e2e-protocol.md → scripts/db/gen-analysis-data.py
+- `Наблюдение: диспетчер читает все подписки на каждое событие` --references--> `MatchAll()`  [INFERRED]
+  docs/query-analysis.md → notifier/internal/model/subscription.go
 - `Запросы (по contracts.md) и результаты` --references--> `content_hash()`  [INFERRED]
   docs/query-analysis.md → scripts/db/gen-analysis-data.py
 - `Методика` --references--> `content_hash()`  [INFERRED]
@@ -169,47 +173,43 @@
 - **Required CI checks for merge (require-ci ruleset)** — contributing_ci_checks, contributing_require_ci, contributing_gitleaks, contributing_python_ci [EXTRACTED 1.00]
 - **Многоуровневая дедупликация: Redis-хэш Collector → уникальность PostgreSQL → журнал уведомлений notifier** — docs_contracts_dedup_source_external_id, docs_real_estate_pro_tz_url_hash, docs_real_estate_pro_tz_dedup_urls, docs_real_estate_pro_tz_фт_3_5, docs_real_estate_pro_tz_exactly_once [INFERRED 0.85]
 
-## Communities (121 total, 31 thin omitted)
-
-### Community 0 - "main.go"
-Cohesion: 0.05
-Nodes (67): checkResult, FormatEvent(), TestFormatEventGiantCurrencyUnconditionalTier(), TestFormatEventNewContract(), TestFormatEventNilAddressUnchanged(), TestFormatEventShortEventUnchanged(), TestFormatEventTruncatesGiantURL(), TestFormatEventTruncatesLongAddress() (+59 more)
+## Communities (126 total, 34 thin omitted)
 
 ### Community 1 - "ListingFilters"
 Cohesion: 0.22
 Nodes (18): ListingFilters, test_listing_filters_accept_nonempty_text(), test_listing_filters_accept_valid_bounds(), test_listing_filters_accept_valid_choices(), test_listing_filters_accept_valid_country(), test_listing_filters_accept_valid_location(), test_listing_filters_accept_valid_pagination(), test_listing_filters_accept_valid_ranges() (+10 more)
 
-### Community 2 - "testing.T"
+### Community 2 - "context.Context"
 Cohesion: 0.08
-Nodes (104): New(), newTestBot(), TestStartEnsuresUser(), TestStartSubscribeStopStartScenario(), TestStopDeletesUserAndReportsCount(), TestStopDropsDeferredJobs(), TestStopRemovesAllSubscriptions(), TestStopWithoutCleanerStillWorks() (+96 more)
+Nodes (15): errStore, recordingStore, Наблюдение: диспетчер читает все подписки на каждое событие, Subscription, MatchAll(), sameText(), collectSubscriptions(), derefStr() (+7 more)
 
-### Community 3 - "health.py"
-Cohesion: 0.27
-Nodes (11): check_dependencies(), health_summary(), live(), DependencyState, HealthChecks, HealthReport, LiveReport, ReadinessError (+3 more)
+### Community 3 - "Core API Health"
+Cohesion: 0.05
+Nodes (28): do_run_migrations(), run_async_migrations(), run_migrations_offline(), run_migrations_online(), check_dependencies(), check_postgres(), check_redis(), health_summary() (+20 more)
 
-### Community 4 - "error_handlers.py"
-Cohesion: 0.13
-Nodes (5): http_error_handler(), internal_error_handler(), register_error_handlers(), validation_error_handler(), client()
-
-### Community 5 - "jobs"
-Cohesion: 0.18
-Nodes (11): run, runs-on, runs-on, jobs, docker, gitleaks, notifier, defaults (+3 more)
-
-### Community 6 - "env"
+### Community 4 - "test_listing_filters_http.py"
 Cohesion: 0.07
-Nodes (40): CORE_API_LOG_LEVEL, DATABASE_URL, MIGRATION_TEST_DSN, POSTGRES_DB, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT, POSTGRES_USER (+32 more)
+Nodes (12): http_error_handler(), internal_error_handler(), register_error_handlers(), validation_error_handler(), ListingBodyLimit, client(), client(), test_http_filters_defaults() (+4 more)
 
-### Community 7 - "Telegram Bot Handlers"
-Cohesion: 0.17
-Nodes (6): API, Bot, ChatCleaner, stubValidator, Validator, Describe()
+### Community 5 - "Notifier CI Workflow"
+Cohesion: 0.06
+Nodes (40): run, runs-on, steps, GITHUB_TOKEN, NOTIFIER_TEST_DSN, NOTIFIER_TEST_REDIS_ADDR, POSTGRES_DB, POSTGRES_PASSWORD (+32 more)
+
+### Community 6 - "steps"
+Cohesion: 0.46
+Nodes (8): steps, steps, steps, name, run, uses, with, python-version
+
+### Community 7 - "Bot"
+Cohesion: 0.15
+Nodes (5): Bot, ChatCleaner, stubValidator, Describe(), ChatCleaner
 
 ### Community 8 - "Stream Consumer & Claim"
 Cohesion: 0.20
 Nodes (5): isBusyGroup(), NewConsumer(), Consumer, Handler, Redis
 
 ### Community 9 - "Telegram API Client"
-Cohesion: 0.23
-Nodes (5): fakeAPI, NewClient(), Client, Message, Update
+Cohesion: 0.19
+Nodes (6): API, fakeAPI, NewClient(), Client, Message, Update
 
 ### Community 10 - "Dependabot Config"
 Cohesion: 0.14
@@ -240,8 +240,8 @@ Cohesion: 0.15
 Nodes (14): GET /api/v1/listings (фильтры, сортировка, пагинация), GET /api/v1/listings/{id} (карточка), 3.5 Кэш (ключ с хэшем фильтров, TTL 600 с), 6.5 Границы ответственности команды, cache:version и инвалидация кэша, core-api (FastAPI, порт 8000), НФТ-10: p95 GET списка <300 мс с кэшем, <500 мс без, НФТ-12: Ошибки JSON API {error, message} (+6 more)
 
 ### Community 17 - "Client"
-Cohesion: 0.11
-Nodes (19): City, Client, Country, eventJSON, healthProber, fresh(), matchCity(), newMux() (+11 more)
+Cohesion: 0.15
+Nodes (9): City, Client, Country, eventJSON, healthProber, fresh(), matchCity(), parallelProbe() (+1 more)
 
 ### Community 18 - "Compose Infrastructure"
 Cohesion: 0.17
@@ -303,253 +303,265 @@ Nodes (6): command, image, ports, restart, volumes, redis
 Cohesion: 0.40
 Nodes (3): docs/contracts.md (inter-service contracts), MIT License, Real_Estate_Pro_TZ.pdf (requirements spec)
 
-### Community 50 - "postgres_test.go"
-Cohesion: 0.07
-Nodes (48): Как воспроизвести, Наблюдение: available_at, Наблюдение: диспетчер читает все подписки на каждое событие, ПопBatch: была находка — уже внедрена (PR #72), Схема notifier — анализ запросов (дополнение), Subscription, ParseSubscription(), TestParseSubscription() (+40 more)
+### Community 50 - "htmx.min.js"
+Cohesion: 0.08
+Nodes (104): A(), ae(), ar(), at(), B(), be(), br(), bt() (+96 more)
 
-### Community 51 - "test_postgres_listing_store.py"
+### Community 51 - "testing.T"
+Cohesion: 0.09
+Nodes (92): TestStopDropsDeferredJobs(), TestPgDispatcherRedeliveredOnceAfterDBFailure(), NewPgJournal(), logRowCount(), mustAddUser(), newTestJournal(), resetTestDB(), TestPgDispatcherDoubleDelivery() (+84 more)
+
+### Community 52 - "sql-to-er.py"
+Cohesion: 0.06
+Nodes (35): _create_probe(), _lifecycle(), test_migrations_full_cycle(), _verify_schema(), Анализ запросов и индексов схемы core (НФТ-10, ТЗ 6.1), Запросы (по contracts.md) и результаты, Как воспроизвести, Как воспроизвести (+27 more)
+
+### Community 53 - "Event"
+Cohesion: 0.08
+Nodes (17): Event, Recipients(), logRateLimited(), Dispatcher, hangingSender, Journal, journalKey, Limiter (+9 more)
+
+### Community 54 - "test_postgres_listing_store.py"
 Cohesion: 0.10
-Nodes (28): ListingPriceMismatchError, UnknownListingReferenceError, _get_listing(), PostgresListingStore, test_create_returns_422_for_unknown_reference(), anyio_backend(), listing_data(), outbox_listing() (+20 more)
+Nodes (26): ListingPriceMismatchError, UnknownListingReferenceError, _get_listing(), PostgresListingStore, anyio_backend(), listing_data(), outbox_listing(), pg_engine() (+18 more)
 
-### Community 52 - "postgres"
+### Community 55 - "postgres"
 Cohesion: 0.07
 Nodes (37): runs-on, services, steps, runs-on, services, steps, MIGRATION_TEST_DSN, POSTGRES_DB (+29 more)
 
-### Community 53 - "context.Context"
-Cohesion: 0.11
-Nodes (6): errStore, recordingStore, failingStore, userGateStore, Memory, Store
+### Community 56 - "core-api/app/main.py"
+Cohesion: 0.08
+Nodes (8): _decimal_for_key(), listing_cache_key(), ListingPageCache, setup_logging(), lifespan(), root(), create_redis_client(), test_listings_skip_cache_until_invalidation_is_processed()
 
-### Community 54 - "test_listings_http.py"
-Cohesion: 0.07
-Nodes (12): _decimal_for_key(), listing_cache_key(), ListingPageCache, client(), payload(), redis_client(), test_created_listing_is_published_by_worker(), test_list_listings_filters_by_area() (+4 more)
+### Community 57 - "in_memory_listing_store.py"
+Cohesion: 0.12
+Nodes (10): Settings, _in_range(), _matches_filters(), build_listing_event(), OutboxEvent, ListingFields, CreateListingResult, ListingSearchResult (+2 more)
 
-### Community 55 - "listings.py"
+### Community 58 - "listings.py"
 Cohesion: 0.12
 Nodes (13): ListingStore, create_listing(), DecimalJSONRequest, get_listing(), get_listing_store(), list_listings(), _listing_data(), ListingCreateResponse (+5 more)
 
-### Community 56 - "Event"
+### Community 59 - "bot_test.go"
 Cohesion: 0.14
-Nodes (8): Event, Recipients(), logRateLimited(), Dispatcher, journalKey, Sender, slowSender, RateLimitError
+Nodes (22): Validator, FormatEvent(), New(), newTestBot(), TestFormatEventGiantCurrencyUnconditionalTier(), TestFormatEventNewContract(), TestFormatEventNilAddressUnchanged(), TestFormatEventShortEventUnchanged() (+14 more)
 
-### Community 57 - "in_memory_listing_store.py"
-Cohesion: 0.17
-Nodes (9): _in_range(), _matches_filters(), build_listing_event(), OutboxEvent, ListingFields, CreateListingResult, ListingSearchResult, StoredListing (+1 more)
+### Community 60 - "outbox.py"
+Cohesion: 0.14
+Nodes (12): invalidate_listings_cache(), OutboxStore, publish_listing_event(), run_outbox_worker(), anyio_backend(), payload(), test_publish_listing_event_propagates_error_and_allows_retry(), test_publish_listing_event_sends_payload_to_stream() (+4 more)
 
-### Community 58 - "test_listing_store.py"
+### Community 61 - "test_listing_store.py"
 Cohesion: 0.21
 Nodes (13): InMemoryListingStore, anyio_backend(), listing(), test_concurrent_duplicates_create_one_listing_and_event(), test_create_saves_listing_and_event(), test_duplicate_preserves_original_listing_and_event(), test_event_build_failure_does_not_save_listing(), test_failed_publication_stays_pending_until_successful_retry() (+5 more)
 
-### Community 59 - "outbox.py"
+### Community 62 - "postgres_test.go"
+Cohesion: 0.22
+Nodes (25): applyMigration(), assertSameInt(), assertSameInt64(), assertSameSub(), assertTablesEmpty(), mustAdd(), mustAddUser(), mustByChat() (+17 more)
+
+### Community 63 - "test_listings_http.py"
+Cohesion: 0.10
+Nodes (9): client(), payload(), redis_client(), test_create_returns_422_for_unknown_reference(), test_created_listing_is_published_by_worker(), test_list_listings_filters_by_area(), test_list_listings_sorts_by_created_at(), test_listings_fall_back_when_redis_fails() (+1 more)
+
+### Community 64 - "model_test.go"
 Cohesion: 0.14
-Nodes (11): invalidate_listings_cache(), OutboxStore, publish_listing_event(), run_outbox_worker(), anyio_backend(), payload(), test_publish_listing_event_propagates_error_and_allows_retry(), test_publish_listing_event_sends_payload_to_stream() (+3 more)
+Nodes (21): ParseSubscription(), TestParseSubscription(), TestParseSubscriptionCityWithSpace(), TestParseSubscriptionErrors(), TestParseSubscriptionStudio(), int64OrZero(), isAlphaUpper2(), isHexDigit() (+13 more)
 
-### Community 60 - "main.py"
-Cohesion: 0.15
-Nodes (7): create_db_engine(), setup_logging(), lifespan(), root(), create_redis_client(), anyio_backend(), references()
+### Community 65 - "ui.py"
+Cohesion: 0.20
+Nodes (11): city_options(), _clean_filter_params(), format_price(), get_core_client(), health_live(), health_ready(), listing_detail_page(), listings_page() (+3 more)
 
-### Community 61 - "sync.Mutex"
-Cohesion: 0.11
-Nodes (5): blockingSender, hangingSender, MemoryJournal, serialLimiter, syncBuf
+### Community 66 - "test_ui.py"
+Cohesion: 0.17
+Nodes (9): _make_client(), _sample_listing(), test_detail_page_escapes_xss_and_blocks_unsafe_url(), test_detail_page_external_link_has_noopener_noreferrer(), handler(), test_listings_htmx_partial_returns_fragment_without_layout(), test_listings_page_renders_items_and_mock_badge(), handler() (+1 more)
 
-### Community 62 - "DeferredJob"
+### Community 67 - "DeferredJob"
 Cohesion: 0.20
 Nodes (6): jobKey(), DeferredJob, DeferredQueue, MemoryQueue, mockQueue, PgQueue
 
-### Community 63 - "parse_alter_table"
-Cohesion: 0.22
-Nodes (10): add_foreign_key(), entity_name(), parse_alter_table(), parse_column(), parse_create_table(), parse_references(), parse_table_constraint(), sane_type() (+2 more)
+### Community 68 - "ListingCreate"
+Cohesion: 0.19
+Nodes (11): ListingCreate, payload(), test_invalid_value_is_rejected(), test_listing_photo_and_url_limits(), test_listing_text_limits(), test_minimal_listing_from_json(), test_optional_fields_accept_null(), test_photos_preserve_order_in_json() (+3 more)
 
-### Community 64 - "conftest.py"
-Cohesion: 0.12
-Nodes (4): run_alembic(), temporary_database(), main(), block()
+### Community 69 - "test_reference_data.py"
+Cohesion: 0.14
+Nodes (4): upgrade(), create_db_engine(), anyio_backend(), references()
 
-### Community 65 - "Settings"
-Cohesion: 0.18
-Nodes (10): Settings, clean_settings_env(), test_database_url_accepts_asyncpg(), test_database_url_built_from_parts_escapes_special_characters(), test_database_url_rejects_wrong_driver(), test_database_url_takes_priority_over_parts(), test_database_url_validation_error_hides_password(), test_environment_overrides_dotenv() (+2 more)
+### Community 70 - "migrate.go"
+Cohesion: 0.20
+Nodes (11): applied(), Apply(), migrationNames(), TestApplyOnEmptySchema(), TestApplyParallel(), TestMain(), TestVersionOfAndSort(), versionOf() (+3 more)
 
-### Community 66 - "reference_data.py"
+### Community 71 - "reference_data.py"
 Cohesion: 0.21
 Nodes (8): cities(), City, countries(), currencies(), Currency, NamedEntry, _rows(), sources()
 
-### Community 67 - "asyncio"
-Cohesion: 0.16
-Nodes (4): do_run_migrations(), run_async_migrations(), run_migrations_offline(), run_migrations_online()
-
-### Community 68 - "2. Сценарии"
+### Community 72 - "2. Сценарии"
 Cohesion: 0.12
-Nodes (15): 0. Когда прогон возможен, 1. Предусловия, 2. Сценарии, 3. Критерии закрытия issue #20, 4. Инструменты, S10. Безопасность и ошибки (НФТ-1, 2, 3, 12), S1. Стартовая конфигурация, S2. Прямая публикация (без collector, доступен раньше остальных) (+7 more)
+Nodes (16): 0. Когда прогон возможен, 1. Предусловия, 2. Сценарии, 3. Критерии закрытия issue #20, 4. Инструменты, S10. Безопасность и ошибки (НФТ-1, 2, 3, 12), S1. Стартовая конфигурация, S2. Прямая публикация (без collector, доступен раньше остальных) (+8 more)
 
-### Community 69 - "ListingCreate"
-Cohesion: 0.24
-Nodes (10): ListingCreate, payload(), test_invalid_value_is_rejected(), test_listing_photo_and_url_limits(), test_listing_text_limits(), test_minimal_listing_from_json(), test_optional_fields_accept_null(), test_photos_preserve_order_in_json() (+2 more)
+### Community 73 - "dicts/client_test.go"
+Cohesion: 0.19
+Nodes (12): New(), newServer(), TestCachedHealthy(), TestCacheServesRepeatedCalls(), TestHealthy(), TestStaleCacheWhenCoreAPIDown(), TestUnavailableWithoutCache(), TestValidateCanonicalizesCountryAndCity() (+4 more)
 
-### Community 70 - "db-roles-setup"
+### Community 74 - "main"
+Cohesion: 0.14
+Nodes (15): Connect(), dsnFromEnv(), quoteValue(), TestDsnFromEnv(), ConsumerName(), DefaultLenWarnThreshold(), DefaultWorkers(), TestConsumerName() (+7 more)
+
+### Community 76 - "db-roles-setup"
 Cohesion: 0.13
 Nodes (15): build, command, condition, depends_on, restart, depends_on, entrypoint, image (+7 more)
 
-### Community 71 - "sql-to-er.py"
-Cohesion: 0.22
-Nodes (7): main(), Model, parse_sql_text(), render(), split_statements(), split_top_level(), strip_comments()
+### Community 77 - "db-backup-restore.md"
+Cohesion: 0.16
+Nodes (9): Дамп, Проверка восстановления (обязательно для каждого дампа), Расписание и хранение, Резервное копирование и проверка восстановления, Что покрывается, backup.sh script, restore-verify.sh script, scripts (+1 more)
 
-### Community 72 - "graphify-pages.yml"
-Cohesion: 0.14
-Nodes (13): runs-on, concurrency, cancel-in-progress, group, jobs, build-and-deploy, name, on (+5 more)
+### Community 78 - "newMux"
+Cohesion: 0.27
+Nodes (11): newMux(), decodeHealth(), newDictsFake(), TestBuildStoresDbModePgStack(), TestHealthAlwaysOkWithDbField(), TestHealthReadyDbDown(), TestHealthReadyDbModeOk(), TestHealthReadyMemoryModeOk() (+3 more)
 
-### Community 73 - "json"
-Cohesion: 0.38
-Nodes (3): main(), _event_payload(), main()
+### Community 79 - "test_config.py"
+Cohesion: 0.15
+Nodes (3): clean_settings_env(), test_database_url_rejects_wrong_driver(), test_database_url_validation_error_hides_password()
 
-### Community 76 - "test_health.py"
-Cohesion: 0.23
-Nodes (6): health_client(), test_dependency_check_timeout(), test_health_summary(), test_probe_external_cancellation_propagates(), test_ready(), test_redis_unexpected_exception_is_reported()
-
-### Community 77 - "test_listing_filters_http.py"
-Cohesion: 0.26
-Nodes (6): client(), test_http_filters_defaults(), test_http_filters_explain_invalid_combinations(), test_http_filters_openapi_query_parameters(), test_http_filters_parse_query_parameters(), test_http_filters_return_validation_error()
-
-### Community 78 - "steps"
-Cohesion: 0.26
-Nodes (12): steps, steps, notifier-pg-tests, runs-on, steps, steps, name, run (+4 more)
-
-### Community 79 - "python-ci.yml"
+### Community 80 - "collector"
 Cohesion: 0.17
-Nodes (11): concurrency, cancel-in-progress, group, name, on, pull_request, push, workflow_dispatch (+3 more)
+Nodes (10): collector, Локальный запуск и тесты, Принципы безопасности и надёжности (НФТ-9, НФТ-15, Issue #102), Реализованные маршруты (UI и health), Синтетический mock-дамп (`app/mock_data.py`, ТЗ 3.4), 1. Список объявлений (`GET /`), 2. Карточка объявления (`GET /item/{id}`), 3. Пустые результаты, ошибки API и XSS-гигиена (+2 more)
 
-### Community 81 - "runConsumer"
+### Community 82 - "runConsumer"
 Cohesion: 0.26
 Nodes (10): runConsumer(), TestConsumerDeadLetterOnBadPayload(), TestConsumerDeadLetterOnMissingData(), TestConsumerDeliversAndAcks(), TestConsumerGroupCreateFailureIsFatal(), TestConsumerKeepsPendingWhenDeadLetterFails(), TestConsumerKeepsPendingWhenHandlerFails(), TestConsumerStaysSilentBelowStreamLenThreshold() (+2 more)
 
-### Community 83 - "docs/README.md"
+### Community 83 - "mock_data.py"
+Cohesion: 0.31
+Nodes (5): CitySpec, compute_price_usd(), generate_mock_listings(), test_mock_dump_is_deterministic_and_prices_match_round_half_up(), test_mock_dump_meets_tz_3_4_thresholds()
+
+### Community 84 - "docs/README.md"
 Cohesion: 0.20
 Nodes (7): ER-диаграмма схемы core, ER-диаграмма схемы notifier, Как перегенерировать, Как перегенерировать, Схема notifier, docs, Правила изменений (ТЗ 6.5, кратко)
 
-### Community 84 - "content_hash"
-Cohesion: 0.20
-Nodes (9): Дедупликация (ТЗ 3.3) — контракт для реализации, S3. Полный поток (ТЗ 4.4), Анализ запросов и индексов схемы core (НФТ-10, ТЗ 6.1), Запросы (по contracts.md) и результаты, Как воспроизвести, Методика, Наблюдения (решить после реальных запросов, не менять молча), Худший случай (главная находка) (+1 more)
-
-### Community 85 - "with"
+### Community 85 - "graphify-pages.yml"
 Cohesion: 0.18
-Nodes (11): steps, name, run, uses, with, commit_message, github_token, keep_files (+3 more)
+Nodes (10): concurrency, cancel-in-progress, group, name, on, push, workflow_dispatch, permissions (+2 more)
 
-### Community 86 - "smoke-flow.sh"
+### Community 86 - "env"
+Cohesion: 0.22
+Nodes (11): CORE_API_LOG_LEVEL, DATABASE_URL, MIGRATION_TEST_DSN, POSTGRES_DB, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT, POSTGRES_USER (+3 more)
+
+### Community 87 - "pytest"
+Cohesion: 0.18
+Nodes (11): pytest, image, options, ports, runs-on, services, image, options (+3 more)
+
+### Community 88 - "smoke-flow.sh"
 Cohesion: 0.40
 Nodes (10): bad(), cleanup(), ok(), poll_count(), psql_q(), redis_cli(), redis_xlen(), smoke-flow.sh script (+2 more)
 
-### Community 87 - "Таблицы"
+### Community 89 - "Таблицы"
 Cohesion: 0.20
 Nodes (10): cities (ТЗ 3.7: уникальность города внутри страны), city_name_aliases (ТЗ 4.2: «таблица либо поле по решению Ильи» — выбрана таблица), countries (ТЗ 3.7), currencies (ТЗ 3.2: исходные курсы задаются миграциями), listing_duplicates (ТЗ 3.3: связь «возможный дубль», обе записи сохраняются), listing_photos (решение: отдельная таблица, не массив/JSONB), listings (ТЗ 3.1 + 3.3), outbox_events (ТЗ 4.3: transactional outbox, объявление + задание в одной транзакции) (+2 more)
 
-### Community 88 - "ci.yml"
+### Community 90 - "Быстрый старт по схеме core — для разработчиков"
+Cohesion: 0.20
+Nodes (10): Outbox (ТЗ 4.3), Быстрый старт по схеме core — для разработчиков, Дедупликация (ТЗ 3.3) — контракт для реализации, Деньги (ТЗ 3.2), Идентичности и массовая вставка (важно для дампа), Карта таблиц, Подъём базы, Роли (миграции 0002 и 0004) (+2 more)
+
+### Community 91 - "ci.yml"
 Cohesion: 0.20
 Nodes (9): concurrency, cancel-in-progress, group, name, on, pull_request, push, branches (+1 more)
 
-### Community 89 - "reaper_test.go"
+### Community 92 - "reaper_test.go"
 Cohesion: 0.36
 Nodes (6): NewReaper(), TestReaperDeletesOnlyConfirmedBeforeMinPending(), TestReaperEmptyPendingUsesLastDelivered(), TestReaperNothingToCleanWhenGroupFresh(), TestReaperRaceNewPendingBetweenReads(), TestReaperSkipsAllWhenPendingAtHead()
 
-### Community 90 - "notifier-p95.sh — p95 доставки уведомлений (НФТ-11)"
+### Community 93 - "notifier-p95.sh — p95 доставки уведомлений (НФТ-11)"
 Cohesion: 0.20
 Nodes (9): coreapi-p95.sh — p95 времени GET списка (НФТ-10), notifier-p95.sh — p95 доставки уведомлений (НФТ-11), scripts/bench — бенчмарки, Замер «без кэша» (< 500 мс) — вручную, Ограничения, Переменные окружения, Предусловия, Что делает скрипт (+1 more)
 
-### Community 91 - "db-backup-restore.md"
-Cohesion: 0.28
-Nodes (4): backup.sh script, restore-verify.sh script, scripts, Планируется (набросок)
-
-### Community 92 - "Быстрый старт по схеме core — для разработчиков"
-Cohesion: 0.22
-Nodes (9): Outbox (ТЗ 4.3), Быстрый старт по схеме core — для разработчиков, Деньги (ТЗ 3.2), Идентичности и массовая вставка (важно для дампа), Карта таблиц, Подъём базы, Роли (миграции 0002 и 0004), Типовые запросы (ФТ-2.2,contracts.md) (+1 more)
-
-### Community 93 - "CICD.md"
+### Community 94 - "CICD.md"
 Cohesion: 0.22
 Nodes (6): .github, Workflows ([workflows/](workflows/)), Заметки, Скрипты и конфиги, version, check-md-links.sh script
 
-### Community 94 - "docs-links.yml"
+### Community 95 - "docs-links.yml"
 Cohesion: 0.22
-Nodes (8): name, on, pull_request, push, workflow_dispatch, paths, branches, paths
+Nodes (8): runs-on, steps, jobs, check, name, name, run, uses
 
-### Community 95 - "check_postgres"
-Cohesion: 0.32
-Nodes (5): check_postgres(), check_redis(), scenario(), hanging_operation(), scenario()
-
-### Community 96 - "postgres"
-Cohesion: 0.25
-Nodes (8): POSTGRES_DB, POSTGRES_PASSWORD, POSTGRES_USER, env, image, options, ports, postgres
-
-### Community 97 - "notifier"
-Cohesion: 0.25
-Nodes (8): HTTP, notifier, Запуск, Компоненты (`internal/`), Миграции, Переменные окружения, Статус, Тесты
-
-### Community 98 - "test_migrations.py"
-Cohesion: 0.43
-Nodes (4): _create_probe(), _lifecycle(), test_migrations_full_cycle(), _verify_schema()
-
-### Community 99 - "Отчёт приёмочного замера НФТ-11 (p95 задержки доставки)"
+### Community 98 - "Отчёт приёмочного замера НФТ-11 (p95 задержки доставки)"
 Cohesion: 0.29
 Nodes (6): Вердикт, Границы этого замера, Отклонения в ходе замера (зафиксировано для честности), Отчёт приёмочного замера НФТ-11 (p95 задержки доставки), Результат, Условия замера (НФТ-10: «фиксируются машина, состав данных и фильтры»)
 
+### Community 99 - "on"
+Cohesion: 0.29
+Nodes (7): on, pull_request, push, workflow_dispatch, paths, branches, paths
+
 ### Community 100 - "steps"
 Cohesion: 0.29
-Nodes (7): runs-on, steps, jobs, check, name, run, uses
+Nodes (7): runs-on, steps, jobs, build-and-deploy, name, run, uses
 
-### Community 101 - "collector"
-Cohesion: 0.33
-Nodes (5): collector, Запуск, Планируется (набросок, по ТЗ), Статус, Что есть сейчас
+### Community 101 - "with"
+Cohesion: 0.29
+Nodes (7): with, commit_message, github_token, keep_files, node-version, publish_dir, python-version
 
-### Community 102 - "Проект схемы `core`"
+### Community 102 - "on"
+Cohesion: 0.29
+Nodes (7): on, pull_request, push, workflow_dispatch, paths, branches, paths
+
+### Community 103 - "telegram/client.go"
+Cohesion: 0.38
+Nodes (3): retryAfterOf(), apiResponse, apiResponseParameters
+
+### Community 105 - "notifier"
+Cohesion: 0.29
+Nodes (7): HTTP, notifier, Запуск, Миграции, Переменные окружения, Статус, Тесты
+
+### Community 106 - "Проект схемы `core`"
 Cohesion: 0.33
 Nodes (4): Индексы (ТЗ 4.2 + ревью PR #66), План реализации (после согласования), Проект схемы `core`, Решения по ревью PR #66 (2026-11-15)
 
-### Community 103 - "core-api"
+### Community 107 - "core-api"
 Cohesion: 0.33
 Nodes (6): core-api, Запуск, Переменные окружения, Планируется (набросок, по ТЗ и плану Тимура), Тесты, Что есть сейчас
 
-### Community 104 - "x-core-postgres"
+### Community 108 - "x-core-postgres"
 Cohesion: 0.33
 Nodes (6): x-core-postgres, POSTGRES_DB, POSTGRES_HOST, POSTGRES_PASSWORD, POSTGRES_PORT, POSTGRES_USER
 
-### Community 105 - "Демо-сценарий сдачи (черновик Даниила; порядок показа согласуется с командой)"
+### Community 109 - "Демо-сценарий сдачи (черновик Даниила; порядок показа согласуется с командой)"
 Cohesion: 0.33
 Nodes (5): Демо-сценарий сдачи (черновик Даниила; порядок показа согласуется с командой), До демонстрации (подготовка, ~10 минут), Запасные ответы на вопросы комиссии, Кто что показывает, Порядок показа
 
-### Community 107 - "db-roles-setup.sh"
+### Community 110 - "db-roles-setup.sh"
 Cohesion: 0.53
 Nodes (5): check_pair(), check_role_name(), issue_password(), PGPASSWORD, db-roles-setup.sh script
 
-### Community 109 - "Feature branch workflow"
+### Community 111 - "Feature branch workflow"
 Cohesion: 0.40
 Nodes (3): CI required checks (notifier lint/test, gitleaks, docker compose), gitleaks (secret leak detection), require-ci ruleset
 
-### Community 111 - "Резервное копирование и проверка восстановления"
+### Community 113 - "python-ci.yml"
 Cohesion: 0.40
-Nodes (5): Дамп, Проверка восстановления (обязательно для каждого дампа), Расписание и хранение, Резервное копирование и проверка восстановления, Что покрывается
+Nodes (4): concurrency, cancel-in-progress, group, name
 
-### Community 112 - "redis"
+### Community 114 - "jobs"
 Cohesion: 0.40
-Nodes (5): services, image, options, ports, redis
+Nodes (5): jobs, openapi-gate, ruff, runs-on, runs-on
 
-### Community 113 - "env"
+### Community 115 - "strategy"
 Cohesion: 0.50
-Nodes (4): GITHUB_TOKEN, NOTIFIER_TEST_DSN, NOTIFIER_TEST_REDIS_ADDR, env
+Nodes (5): service, strategy, strategy, fail-fast, matrix
 
 ## Knowledge Gaps
 - **62 isolated node(s):** `notifier`, `PGPASSWORD`, `4.6 Необязательный mock-сервер источника`, `НФТ-3: X-Admin-Key для /debug/*, /collect/run и статусов`, `ФТ-1.7: Веб-интерфейс Jinja2 + HTMX` (+57 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 497 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **31 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 538 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **34 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `content_hash()` connect `content_hash` to `json`, `test_listings_http.py`?**
-  _High betweenness centrality (0.359) - this node is a cross-community bridge._
+- **Why does `content_hash()` connect `sql-to-er.py` to `2. Сценарии`, `Быстрый старт по схеме core — для разработчиков`?**
+  _High betweenness centrality (0.317) - this node is a cross-community bridge._
 - **Are the 10 inferred relationships involving `ListingFilters` (e.g. with `InMemoryListingStore` and `_matches_filters()`) actually correct?**
   _`ListingFilters` has 10 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `notifier`, `PGPASSWORD`, `4.6 Необязательный mock-сервер источника` to the rest of the system?**
   _62 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `main.go` be split into smaller, more focused modules?**
-  _Cohesion score 0.05035315561631351 - nodes in this community are weakly interconnected._
-- **Why does `Анализ запросов и индексов схемы core (НФТ-10, ТЗ 6.1)` connect `content_hash` to `postgres_test.go`?**
-  _High betweenness centrality (0.351) - this node is a cross-community bridge._
+- **Should `context.Context` be split into smaller, more focused modules?**
+  _Cohesion score 0.07514124293785311 - nodes in this community are weakly interconnected._
+- **Why does `Схема notifier — анализ запросов (дополнение)` connect `sql-to-er.py` to `context.Context`?**
+  _High betweenness centrality (0.309) - this node is a cross-community bridge._
 - **Are the 12 inferred relationships involving `testEvent()` (e.g. with `TestPgDispatcherRedeliveredOnceAfterDBFailure()` and `TestPgDispatcherDoubleDelivery()`) actually correct?**
   _`testEvent()` has 12 INFERRED edges - model-reasoned connections that need verification._
-- **Should `testing.T` be split into smaller, more focused modules?**
-  _Cohesion score 0.08173628173628174 - nodes in this community are weakly interconnected._
+- **Should `Core API Health` be split into smaller, more focused modules?**
+  _Cohesion score 0.054563492063492064 - nodes in this community are weakly interconnected._
