@@ -67,8 +67,3 @@ class AsyncTokenBucketRateLimiter:
                 delay = missing / self._rate
                 await self._sleeper(delay)
                 waited += delay
-                after = self._clock()
-                # Поддержка фиктивных часов в тестах, которые не продвигаются при sleep.
-                if after <= now:
-                    self._tokens = float(tokens)
-                    self._last_refill = now
