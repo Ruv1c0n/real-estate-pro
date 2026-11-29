@@ -15,23 +15,30 @@
     --seed S     фиксированный seed для воспроизводимости
     --truncate   очистить listings-таблицы перед генерацией
 
-content_hash повторяет формулу из миграции 0001
-(sha256(city+country+address+rooms+area+deal_type)); конкретная
-сериализация в contracts.md ещё не зафиксирована — для анализа не важно,
-важно совпадение хэша у дублей.
+Хэши считаются эталонной реализацией core-api/app/listing_hashes.py
+(issue #141 п.8): сериализация — межсервисный контракт, зафиксирована в
+docs/contracts.md, раздел «Дедупликация объявлений» (ТЗ 3.3); area_m2 —
+ровно два знака после точки. Локальной копии формулы нет намеренно:
+рассинхрон двух мест даёт молча пропадающие/лишние пары-дубли.
 """
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import random
+import sys
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from urllib.parse import quote
 
 import asyncpg
+
+# Эталонная реализация формата хэшей — core-api/app/listing_hashes.py
+# (issue #141 п.8); standalone-скрипт добавляет путь к пакету сам
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core-api"))
+from app.listing_hashes import build_content_hash, build_url_hash
 
 CITIES = [
     # (country, city, каноническое имя, ценовой множитель, валюты)
@@ -69,25 +76,6 @@ STREETS = [
     "ул. Строителей",
 ]
 DEAL_TYPES = ("rent", "sale")
-
-
-def content_hash(
-    city: str,
-    country: str,
-    address: str,
-    rooms: int,
-    area: Decimal | None,
-    deal_type: str,
-) -> str:
-    parts = [
-        city,
-        country,
-        address,
-        str(rooms),
-        "" if area is None else str(area),
-        deal_type,
-    ]
-    return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 
 async def main() -> None:
@@ -175,7 +163,7 @@ async def main() -> None:
             {
                 "source_id": sources[source],
                 "external_id": ext_id,
-                "url_hash": hashlib.sha256(f"{source}|{ext_id}".encode()).hexdigest(),
+                "url_hash": build_url_hash(source, ext_id),
                 "url": f"https://example.com/{source}/{i}",
                 "deal_type": deal_type,
                 "country_code": country,
@@ -192,8 +180,13 @@ async def main() -> None:
                 else None,
                 "area_m2": area,
                 "published_at": None,
-                "content_hash": content_hash(
-                    city_name, country, address or "", rooms, area, deal_type
+                "content_hash": build_content_hash(
+                    city=city_name,
+                    country=country,
+                    address=address,
+                    rooms=rooms,
+                    area_m2=area,
+                    deal_type=deal_type,
                 ),
             }
         )
@@ -206,9 +199,7 @@ async def main() -> None:
         src = dict(parent)
         src["external_id"] = f"gen-{args.seed}-dup{j:05d}"
         src["source_id"] = sources["avito" if rng.random() < 0.5 else "mock"]
-        src["url_hash"] = hashlib.sha256(
-            f"{src['source_id']}|{src['external_id']}".encode()
-        ).hexdigest()
+        src["url_hash"] = build_url_hash(src["source_id"], src["external_id"])
         src["url"] = f"https://example.com/dup/{j}"
         dup_pairs.append(
             (parent["external_id"], src["external_id"], parent["content_hash"])
