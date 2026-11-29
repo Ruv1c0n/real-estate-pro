@@ -1,7 +1,7 @@
 # Graph Report - real-estate-pro  (2026-11-29)
 
 ## Corpus Check
-- 137 files · ~96,537 words
+- 137 files · ~96,673 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 13 file(s) not represented in the graph (top: (none) 10, .example 1, .ini 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `10446d91`
+- Built from commit: `e17664a3`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
