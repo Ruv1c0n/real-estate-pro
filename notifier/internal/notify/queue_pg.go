@@ -38,6 +38,13 @@ type PgQueue struct {
 // отбрасываются — retry остаётся deferred навсегда, пока не уйдёт sent.
 const retryBackoff = 60 * time.Second
 
+// quarantineRow — строка с битым payload и текстом причины: UPDATE карантина
+// идёт после закрытия rows, поэтому причина запоминается вместе с id.
+type quarantineRow struct {
+	id     int64
+	reason string
+}
+
 func NewPgQueue(pool *pgxpool.Pool) *PgQueue {
 	return &PgQueue{pool: pool}
 }
@@ -96,7 +103,7 @@ func (q *PgQueue) PopBatch(ctx context.Context, limit int) ([]DeferredJob, error
 	defer rows.Close()
 
 	var jobs []DeferredJob
-	var badIDs []int64 // строки с битым payload — карантин после закрытия rows
+	var badIDs []quarantineRow // строки с битым payload — карантин после закрытия rows
 	for rows.Next() {
 		var id, chatID int64
 		var payload []byte
@@ -108,10 +115,10 @@ func (q *PgQueue) PopBatch(ctx context.Context, limit int) ([]DeferredJob, error
 		if err != nil {
 			// Битую строку нельзя откатывать вместе с батчем: она осталась
 			// бы головой ORDER BY available_at, и флушер зациклился на ней.
-			// Запоминаем id и карантиним после закрытия rows (Exec в той же
-			// tx, пока rows открыты, не выполняется), разбор остальных строк
-			// продолжаем.
-			badIDs = append(badIDs, id)
+			// Запоминаем id с причиной и карантиним после закрытия rows
+			// (Exec в той же tx, пока rows открыты, не выполняется),
+			// разбор остальных строк продолжаем.
+			badIDs = append(badIDs, quarantineRow{id: id, reason: err.Error()})
 			slog.Warn("queue: bad payload quarantined", "queue_row_id", id, "error", err)
 			continue
 		}
@@ -128,12 +135,14 @@ func (q *PgQueue) PopBatch(ctx context.Context, limit int) ([]DeferredJob, error
 	// собственную блокировку (самодедлок). Коммит произойдёт вместе с
 	// батчем при первом Mark. sent_at для 'failed' может быть NULL (CHECK
 	// требует его только для sent/unknown), но задаём now() сразу: статус
-	// финальный, sent_at служит меткой времени карантина.
-	for _, id := range badIDs {
+	// финальный, sent_at служит меткой времени карантина. reason — текст
+	// ошибки разбора payload (ТЗ 4.3 «постоянные ошибки сохраняются
+	// с причиной», колонка reason из миграции 0003).
+	for _, bad := range badIDs {
 		if _, err := q.tx.Exec(ctx, `
 			UPDATE notifier.notifications_log
-			SET status = 'failed', sent_at = now()
-			WHERE id = $1`, id); err != nil {
+			SET status = 'failed', sent_at = now(), reason = $2
+			WHERE id = $1`, bad.id, bad.reason); err != nil {
 			q.rollbackTx(ctx)
 			return nil, fmt.Errorf("queue quarantine: %w", err)
 		}
@@ -151,8 +160,12 @@ func (q *PgQueue) PopBatch(ctx context.Context, limit int) ([]DeferredJob, error
 	return jobs, nil
 }
 
-// Mark фиксирует исход задания: sent/unknown — строка получает статус и
-// sent_at; retry — остаётся deferred, но его available_at сдвигается на
+// Mark фиксирует исход задания: sent/unknown — строка получает статус,
+// sent_at и reason одним UPDATE (reason — причина unknown, ТЗ 4.3; пустая
+// строка пишется NULL — CHECK 0003 допускает reason только для
+// unknown/failed; после Mark строка журнала полна, упавший позже Record
+// уже не оставит unknown с NULL-причиной — задание вне очереди); retry —
+// остаётся deferred, но его available_at сдвигается на
 // now() + retryBackoff (миграция 0002_available_at): задание не отбрасывается
 // (ТЗ 3.6), а вернётся в выборку PopBatch, когда backoff истечёт; drop —
 // deferred-строка удаляется без отправки (получатель удалён, ТЗ 4.2;
@@ -161,7 +174,7 @@ func (q *PgQueue) PopBatch(ctx context.Context, limit int) ([]DeferredJob, error
 // Любой Mark завершает транзакцию PopBatch: блокировки сняты, следующий
 // проход откроет её заново. Внутри сервиса флешер один, поэтому досрочное
 // снятие блокировок с неотмеченных заданий батча безопасно.
-func (q *PgQueue) Mark(ctx context.Context, job DeferredJob, _ string, status string) error {
+func (q *PgQueue) Mark(ctx context.Context, job DeferredJob, _ string, status, reason string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.tx == nil {
@@ -200,11 +213,14 @@ func (q *PgQueue) Mark(ctx context.Context, job DeferredJob, _ string, status st
 			return fmt.Errorf("queue drop: %w", err)
 		}
 	case StatusSent, StatusUnknown:
+		// Статус и reason одним UPDATE: строка журнала полна сразу после
+		// Mark. NULLIF: пустая причина (sent) пишется NULL, чтобы не нарушить
+		// CHECK 0003 (reason допустим только для unknown/failed).
 		if _, err := q.tx.Exec(ctx, `
 			UPDATE notifier.notifications_log
-			SET status = $3, sent_at = now()
+			SET status = $3, sent_at = now(), reason = NULLIF($4, '')
 			WHERE chat_id = $1 AND listing_id = $2 AND status = 'deferred'`,
-			job.ChatID, job.Event.ID, status); err != nil {
+			job.ChatID, job.Event.ID, status, reason); err != nil {
 			q.rollbackTx(ctx)
 			return fmt.Errorf("queue mark: %w", err)
 		}

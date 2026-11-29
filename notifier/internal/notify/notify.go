@@ -61,8 +61,11 @@ type Journal interface {
 	// Sent сообщает, доставлялось ли уже это объявление этому пользователю.
 	Sent(ctx context.Context, listingID, chatID int64) (bool, error)
 	// Record фиксирует доставку со статусом ('sent'/'unknown'), снимком
-	// события и режимом отправки.
-	Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode string) error
+	// события и режимом отправки. reason — причина финального неуспеха
+	// (ТЗ 4.3 «постоянные ошибки сохраняются с причиной»; колонка reason
+	// из миграции 0003, CHECK допускает её только для unknown/failed):
+	// текст ошибки Telegram при unknown, пусто для sent — в БД пишется NULL.
+	Record(ctx context.Context, chatID, listingID int64, eventID string, event model.Event, status, mode, reason string) error
 }
 
 // Limiter — скользящее окно «не более N уведомлений за период» на
@@ -93,8 +96,11 @@ type DeferredQueue interface {
 	PopBatch(ctx context.Context, limit int) ([]DeferredJob, error)
 	// Mark фиксирует исход: sent/unknown — доставка завершена,
 	// retry — задание остаётся в очереди, drop — задание снимается
-	// с очереди без отправки (получатель удалён, ТЗ 4.2).
-	Mark(ctx context.Context, job DeferredJob, mode, status string) error
+	// с очереди без отправки (получатель удалён, ТЗ 4.2). reason —
+	// причина финального неуспеха (ТЗ 4.3): PgQueue пишет её одним
+	// UPDATE со статусом (deferred-строка — запись журнала); для
+	// memory-очереди не используется — журнал там фиксирует Record.
+	Mark(ctx context.Context, job DeferredJob, mode, status, reason string) error
 }
 
 // ChatCleaner — очистка отложенных заданий одного чата (ТЗ 4.2: «/stop
@@ -138,9 +144,9 @@ func (j *MemoryJournal) Sent(_ context.Context, listingID, chatID int64) (bool, 
 }
 
 // Record отмечает объявление как отправленное пользователю. Статус, снимок
-// события и режим in-memory журнал не хранит — для этого есть таблица
+// события, reason и режим in-memory журнал не хранит — для этого есть таблица
 // notifications_log.
-func (j *MemoryJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, _, _ string) error {
+func (j *MemoryJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, _, _, _ string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.cleanup()
@@ -486,6 +492,7 @@ func (d *Dispatcher) timedSend(ctx context.Context, chatID int64, e model.Event)
 
 func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) error {
 	status := StatusSent
+	var reason string
 	err := d.timedSend(ctx, chatID, e)
 	if err != nil {
 		// 429 — явный отказ Telegram с рекомендованной паузой (ТЗ 4.3
@@ -512,6 +519,7 @@ func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) e
 		// комментарий ниже: автоматический повтор не выполняется).
 		slog.Error("dispatch: send failed", "event_id", e.EventID, "listing_id", e.ID, "chat_id", chatID, "error", err)
 		status = StatusUnknown
+		reason = err.Error()
 	}
 	if status == StatusSent {
 		// Успешная доставка: единственный INFO-лог шага отправки. По нему
@@ -520,7 +528,7 @@ func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) e
 		// записи шага — только ошибки.
 		slog.Info("dispatch: sent", "chat_id", chatID, "listing_id", e.ID, "event_id", e.EventID)
 	}
-	if err := d.journal.Record(ctx, chatID, e.ID, e.EventID, e, status, d.mode); err != nil {
+	if err := d.journal.Record(ctx, chatID, e.ID, e.EventID, e, status, d.mode, reason); err != nil {
 		// Решение по issue #53 (ФТ-3.5, ТЗ 4.3, contracts.md §2): ошибка
 		// фиксации ПОСЛЕ успешной отправки не становится ошибкой события.
 		// Возврат ошибки заставил бы консьюмер оставить запись в pending и
@@ -572,7 +580,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	key := journalKey{listingID: job.Event.ID, chatID: job.ChatID}
 	if !d.claim(key) {
 		// Доставляется прямо сейчас другим путём — вернуть в очередь.
-		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry); err != nil {
+		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
 			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
 		}
 		return
@@ -595,7 +603,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	if sent {
 		// Задание закрывается как sent: в Pg строка уже не deferred
 		// (UPDATE не найдёт её), в memory Mark убирает из очереди.
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusSent); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusSent, ""); merr != nil {
 			slog.Warn("flush: mark failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
 		}
 		return
@@ -611,7 +619,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// Русский смысл стаба: «повтор следующим проходом флешера» (ТЗ 3.6:
 		// отложенные не отбрасываются — задание остаётся в очереди).
 		slog.Warn("flush: user check failed, retry next pass", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", uerr)
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
 			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
 		}
 		return
@@ -624,7 +632,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// Русский смысл стаба: «пользователь удалён, отложенное задание
 		// снимается без отправки» (ТЗ 4.2 — см. комментарий выше).
 		slog.Info("flush: user gone, drop deferred", "event_id", job.Event.EventID, "chat_id", job.ChatID, "listing_id", job.Event.ID)
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusDropped); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusDropped, ""); merr != nil {
 			slog.Warn("flush: mark drop failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
 		}
 		return
@@ -638,12 +646,13 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		ok = false
 	}
 	if !ok {
-		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry); err != nil {
+		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
 			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
 		}
 		return
 	}
 	status := StatusSent
+	var reason string
 	// err уже объявлен выше (limiter.Allow): присваивание, не :=.
 	err = d.timedSend(ctx, job.ChatID, job.Event)
 	if err != nil {
@@ -652,7 +661,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// флешера. Точную паузу Retry-After очередь пока не отслеживает.
 		if errors.Is(err, telegram.ErrRateLimited) {
 			noteRateLimited(err, job.Event.EventID, job.Event.ID, job.ChatID)
-			if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry); merr != nil {
+			if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
 				slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
 			}
 			// Mark(retry) коммитит транзакцию — блокировок на неотмеченные
@@ -667,20 +676,31 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// без повтора — см. комментарий выше).
 		slog.Error("flush: send failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
 		status = StatusUnknown
+		reason = err.Error()
 	}
 	if status == StatusSent {
 		// Успешная доставка отложенного задания: единственный INFO-лог шага —
 		// корреляция по event_id со сквозным путём события (карточка 02).
 		slog.Info("flush: sent", "chat_id", job.ChatID, "listing_id", job.Event.ID, "event_id", job.Event.EventID)
 	}
-	if err := d.queue.Mark(ctx, job, d.mode, status); err != nil {
+	// Статус и причина фиксируются одним Mark: для Pg-очереди строка задания
+	// — запись журнала, и один UPDATE пишет оба поля атомарно. Раздельные
+	// Mark + Record оставляли окно: Mark сохранил unknown, а упавший после
+	// него Record не дописал reason — задание уже вне очереди, дописать
+	// причину было бы некому (ТЗ 4.3 «постоянные ошибки сохраняются
+	// с причиной»).
+	if err := d.queue.Mark(ctx, job, d.mode, status, reason); err != nil {
 		slog.Warn("flush: mark failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
 	}
-	// Журнал: для Pg-очереди строка задания и есть запись журнала,
-	// Record подтверждает её (upsert по той же паре); для memory-очереди
-	// это единственная фиксация доставки.
-	if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode); err != nil {
-		// Русский смысл стаба: «запись журнала не удалась после отправки».
-		slog.Error("flush: journal record failed after send", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+	// Record нужен только memory-очереди: журнал там отдельный, и это
+	// единственная фиксация доставки. Pg-очереди запись уже не требуется —
+	// payload и event_id появились при Postpone, статус и причина при Mark;
+	// лишний upsert лишь переписал бы те же значения, а при гонке с /stop
+	// мог бы воскресить удалённую строку.
+	if _, isPg := d.queue.(*PgQueue); !isPg {
+		if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode, reason); err != nil {
+			// Русский смысл стаба: «запись журнала не удалась после отправки».
+			slog.Error("flush: journal record failed after send", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+		}
 	}
 }

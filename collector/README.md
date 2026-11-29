@@ -1,34 +1,47 @@
 # collector
 
-Python/httpx/Jinja2/HTMX-сервис: API-адаптер источника, нормализация, доставка в Core API, веб-страницы. Порт **8001**. Зона ответственности — Дима (UI, mock-данные), Тимур (адаптер/нормализация).
+Python/FastAPI/Jinja2/HTMX-сервис: веб-интерфейс каталога объявлений (ФТ-1.7, НФТ-15) и генератор синтетического mock-набора данных (ТЗ 3.4). Порт **8001**.
 
-Реализует ФТ-1.1–1.8 и НФТ-15.
+Зона ответственности — Дима Будаев (HTML/CSS/шаблоны, mock-данные, ручные проверки, документация) совместно с Тимуром (адаптеры, нормализация, доставка в Core API).
 
-## Что есть сейчас
+## Реализованные маршруты (UI и health)
 
-Заглушка: `Dockerfile` поднимает `python -m http.server 8001`. Приложение не реализовано; `MOCK_MODE=true` в Compose захардкожен, но Python-логика ещё не читает его (честно отражено в корневом README).
+| Маршрут | Назначение |
+|---|---|
+| `GET /` | Список объявлений с фильтрами ФТ-2.2 (`deal_type`, `country`, `city`, `price_min/max`, `rooms`, `area_min/max`, `source`, `sort`, `page`, `size`). При заголовке `HX-Request: true` отдаёт фрагмент `_listings_results.html`. |
+| `GET /item/{id}`, `GET /listings/{id}` | Карточка объявления со всеми полями, явной пометкой `source=mock` и безопасной внешней ссылкой (`rel="noopener noreferrer"`). |
+| `GET /ui/cities?country=XX` | HTMX-фрагмент зависимого списка городов для выбранной страны. |
+| `GET /health`, `GET /health/live` | Liveness-проба сервиса (`200 OK`). |
+| `GET /health/ready` | Readiness-проба: проверяет доступность `CORE_API_URL/health/ready` (`200` / `503`). |
 
-## Планируется (набросок, по ТЗ)
+## Принципы безопасности и надёжности (НФТ-9, НФТ-15, Issue #102)
 
-- **Адаптеры** — `AvitoApiAdapter` (по документированному методу API Авито; без реквизитов проверяется на фикстурах) и `MockAdapter` (читает внутренний `RawListing` из дампа ≥500 объявлений / 5 стран / 10 городов).
-- **Режимы mock** — `batch` (дамп целиком, вручную или по расписанию) и `stream` (объект раз в 5–30 с; `MOCK_PUBLISH_MODE`). Стабильные `external_id` при повторных отправках.
-- **Нормализация** — приведение городов к справочнику, `price_usd` (курс Core API, Decimal + `ROUND_HALF_UP`), очистка HTML, валидация комнат/площади.
-- **Доставка** — `POST /api/v1/listings`, до 5 повторов с backoff 1–30 с и учётом `Retry-After`; Redis-дедуп до отправки, хэш-флаг после 200/201.
-- **Расписание** — сбор каждые 15 минут; `POST /collect/run` (202 с `run_id`, 409 если уже идёт) и `GET /collect/runs/{run_id}` под `X-Admin-Key`.
-- **UI (НФТ-15)** — две страницы Jinja2+HTMX: список объявлений из Core API и ошибки/пустые результаты; данные только через Core API, отметка `source=mock`.
+- **Только Core API**: прямой доступ к PostgreSQL в `collector` отсутствует — все данные запрашиваются по HTTP через `CoreApiClient` с таймаутом `COLLECTOR_HTTP_TIMEOUT_SEC` (по умолчанию 5 с).
+- **XSS-гигиена**: принудительно включён `autoescape=True` в Jinja2, фильтр `|safe` не используется, внешние ссылки проверяются на схему `http`/`https`.
+- **Понятные ошибки и пустые состояния**: ошибки валидации Core API (`422 {error, message}`), 404 и сетевая недоступность отображаются читаемым баннером без `Traceback` и сырого JSON.
 
-Формат `RawListing` — [docs/contracts.md](../docs/contracts.md) §3; mock-источник (ТЗ 4.6) — отдельный сервер mock-avito (PR #62/#63), collector остаётся без парсинга HTML.
+## Синтетический mock-дамп (`app/mock_data.py`, ТЗ 3.4)
 
-## Запуск
+Детерминированный генератор `generate_mock_listings(count=550, seed=42)` формирует:
+
+- **550 объявлений** (`seed-000001` … `seed-000550`, `source="mock"`);
+- **5 стран** (`BY`, `RU`, `PL`, `KZ`, `GE`) и **10 городов** (`Minsk`, `Brest`, `Moscow`, `Saint Petersburg`, `Warsaw`, `Krakow`, `Astana`, `Almaty`, `Tbilisi`, `Batumi`), согласованных с миграцией `core-api/alembic/versions/0001_core_schema.py`;
+- **7 валют** (`USD`, `BYN`, `RUB`, `PLN`, `EUR`, `KZT`, `GEL`) с точным пересчётом `price_usd` через `Decimal` и `ROUND_HALF_UP` (ТЗ 3.2).
+
+## Локальный запуск и тесты
 
 ```bash
-# в составе стенда (из корня репо)
-docker compose up --build
-
-# локально — пока только заглушка
-cd collector && python -m http.server 8001
+cd collector
+pip install -r requirements-dev.txt
+CORE_API_URL=http://localhost:8000 uvicorn app.main:app --port 8001
 ```
 
-## Статус
+Проверка тестов и линта:
 
-Не начат (UI — ветка `feat/collector-ui` без PR). Разблокируется справочниками и `POST /api/v1/listings` в core-api (план: POST → GET → outbox → Alembic → адаптер).
+```bash
+cd collector && pytest -v
+ruff check collector && ruff format --check collector
+bash scripts/qa/ui-headless.sh http://localhost:8001/ http://localhost:8001/item/1 "http://localhost:8001/?country=BY&city=UnknownCity"
+```
+
+См. также [чек-лист ручной проверки UI](../docs/qa/ui-manual-checklist.md).

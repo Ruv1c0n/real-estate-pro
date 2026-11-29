@@ -193,7 +193,7 @@ func TestMemoryJournalTTL(t *testing.T) {
 	j := NewMemoryJournal()
 	j.nowFunc = func() time.Time { return base }
 
-	if err := j.Record(context.Background(), 10, 1, testUUID, testEvent(1), StatusSent, ModeLog); err != nil {
+	if err := j.Record(context.Background(), 10, 1, testUUID, testEvent(1), StatusSent, ModeLog, ""); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if sent, err := j.Sent(context.Background(), 1, 10); err != nil || !sent {
@@ -259,7 +259,7 @@ func (m *mockJournal) Sent(_ context.Context, listingID, chatID int64) (bool, er
 	return m.records[fmt.Sprintf("%d:%d", chatID, listingID)] > 0, m.sentErr
 }
 
-func (m *mockJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, status, mode string) error {
+func (m *mockJournal) Record(_ context.Context, chatID, listingID int64, _ string, _ model.Event, status, mode, reason string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.recordErr != nil {
@@ -267,6 +267,9 @@ func (m *mockJournal) Record(_ context.Context, chatID, listingID int64, _ strin
 	}
 	m.records[fmt.Sprintf("%d:%d", chatID, listingID)]++
 	m.records[status+"/"+mode]++
+	if reason != "" {
+		m.records["reason"]++
+	}
 	return nil
 }
 
@@ -305,7 +308,7 @@ func (m *mockQueue) PopBatch(context.Context, int) ([]DeferredJob, error) {
 	return m.popResult, nil
 }
 
-func (m *mockQueue) Mark(_ context.Context, job DeferredJob, _, status string) error {
+func (m *mockQueue) Mark(_ context.Context, job DeferredJob, _, status, _ string) error {
 	if m.markErr != nil {
 		return m.markErr
 	}
@@ -636,7 +639,7 @@ func TestMemoryQueueMarkDropRemovesJob(t *testing.T) {
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("PopBatch: %v, %d заданий", err, len(jobs))
 	}
-	if err := q.Mark(ctx, jobs[0], ModeLog, StatusDropped); err != nil {
+	if err := q.Mark(ctx, jobs[0], ModeLog, StatusDropped, ""); err != nil {
 		t.Fatalf("Mark(drop): %v", err)
 	}
 	if n := queueLen(q); n != 0 {
@@ -1063,7 +1066,7 @@ func TestMemoryQueuePostponeInflightVisible(t *testing.T) {
 	if err := q.Postpone(ctx, 100, e, ModeLog); err != nil {
 		t.Fatalf("postpone inflight: %v", err)
 	}
-	if err := q.Mark(ctx, jobs[0], ModeLog, StatusSent); err != nil {
+	if err := q.Mark(ctx, jobs[0], ModeLog, StatusSent, ""); err != nil {
 		t.Fatalf("mark: %v", err)
 	}
 	if err := q.Postpone(ctx, 100, e, ModeLog); err != nil {
@@ -1138,7 +1141,7 @@ func TestFlushSkipsAlreadySent(t *testing.T) {
 		t.Fatalf("postpone: %v", err)
 	}
 	// Событие уже доставлено другим путём (повтор публикации, гонка воркеров).
-	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeLog); err != nil {
+	if err := j.Record(ctx, 100, e.ID, e.EventID, e, StatusSent, ModeLog, ""); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 

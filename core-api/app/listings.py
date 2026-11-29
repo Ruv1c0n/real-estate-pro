@@ -1,15 +1,22 @@
+import json
 from decimal import Decimal
+from functools import partial
 from typing import Annotated
 
 import simplejson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, WithJsonSchema
 
+from app.listing_cache import ListingPageCache
 from app.listing_filters import ListingFilters
 from app.listing_models import ListingCreate
-from app.listing_store import ListingStore, StoredListing, UnknownListingReferenceError
-
-router = APIRouter(prefix="/api/v1/listings", tags=["listings"])
+from app.listing_store import (
+    ListingPriceMismatchError,
+    ListingStore,
+    StoredListing,
+    UnknownListingReferenceError,
+)
 
 
 class ListingCreateResponse(BaseModel):
@@ -46,6 +53,61 @@ async def get_listing_store(request: Request) -> ListingStore:
     return request.app.state.listing_store
 
 
+class DecimalJSONRequest(Request):
+    async def json(self):
+        body = await self.body()
+        try:
+            return json.loads(body, parse_float=Decimal)
+        except json.JSONDecodeError:
+            raise
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Некорректное тело JSON",
+            ) from exc
+
+
+class ListingRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        if self.body_field is None:
+            return handler
+
+        async def handle(request: Request) -> Response:
+            return await handler(DecimalJSONRequest(request.scope, request.receive))
+
+        return handle
+
+
+router = APIRouter(
+    prefix="/api/v1/listings", tags=["listings"], route_class=ListingRoute
+)
+
+
+@router.get(
+    "/{listing_id}",
+    response_model=ListingDetail,
+    responses={404: {"description": "Объявление не найдено"}},
+)
+async def get_listing(
+    listing_id: int,
+    store: Annotated[ListingStore, Depends(get_listing_store)],
+) -> Response:
+    listing = await store.get(listing_id)
+    if listing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Объявление не найдено",
+        )
+
+    return Response(
+        content=simplejson.dumps(
+            _listing_data(listing), use_decimal=True, ensure_ascii=False
+        ),
+        media_type="application/json",
+    )
+
+
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
@@ -79,7 +141,7 @@ async def create_listing(
 ) -> ListingCreateResponse:
     try:
         result = await store.create_or_get(listing)
-    except UnknownListingReferenceError as exc:
+    except (UnknownListingReferenceError, ListingPriceMismatchError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
@@ -91,35 +153,7 @@ async def create_listing(
     return ListingCreateResponse(id=result.listing.id, created=result.created)
 
 
-@router.get(
-    "/{listing_id}",
-    response_model=ListingDetail,
-    responses={404: {"description": "Объявление не найдено"}},
-)
-async def get_listing(
-    listing_id: int,
-    store: Annotated[ListingStore, Depends(get_listing_store)],
-) -> Response:
-    listing = await store.get(listing_id)
-    if listing is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Объявление не найдено",
-        )
-
-    return Response(
-        content=simplejson.dumps(
-            _listing_data(listing), use_decimal=True, ensure_ascii=False
-        ),
-        media_type="application/json",
-    )
-
-
-@router.get("", response_model=ListingPage)
-async def list_listings(
-    filters: Annotated[ListingFilters, Query()],
-    store: Annotated[ListingStore, Depends(get_listing_store)],
-) -> Response:
+async def _load_listing_page(store: ListingStore, filters: ListingFilters) -> str:
     result = await store.search(filters)
     data = {
         "items": [_listing_data(listing) for listing in result.items],
@@ -127,7 +161,18 @@ async def list_listings(
         "page": filters.page,
         "size": filters.size,
     }
-    return Response(
-        content=simplejson.dumps(data, use_decimal=True, ensure_ascii=False),
-        media_type="application/json",
+    return simplejson.dumps(data, use_decimal=True, ensure_ascii=False)
+
+
+@router.get("", response_model=ListingPage)
+async def list_listings(
+    request: Request,
+    filters: Annotated[ListingFilters, Query()],
+    store: Annotated[ListingStore, Depends(get_listing_store)],
+) -> Response:
+    cache: ListingPageCache | None = getattr(
+        request.app.state, "listing_page_cache", None
     )
+    load = partial(_load_listing_page, store, filters)
+    body = await load() if cache is None else await cache.get_or_load(filters, load)
+    return Response(content=body, media_type="application/json")
