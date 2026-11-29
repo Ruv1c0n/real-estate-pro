@@ -11,6 +11,7 @@ from app.listing_filters import ListingFilters
 from app.listing_models import ListingCreate
 from app.listing_store import (
     CreateListingResult,
+    ListingPriceMismatchError,
     ListingSearchResult,
     StoredListing,
     UnknownListingReferenceError,
@@ -66,7 +67,12 @@ _INSERT_LISTING = text("""
       AND c.name = :city
       AND cur.code = :currency
     ON CONFLICT (source_id, external_id) DO NOTHING
-    RETURNING id
+    RETURNING id, (
+        -- Для положительных NUMERIC round соответствует ROUND_HALF_UP (ТЗ 3.2).
+        SELECT round(core.listings.price * cur.rate_to_usd)
+        FROM core.currencies AS cur
+        WHERE cur.code = core.listings.currency_code
+    ) AS expected_usd
 """)
 
 _FIND_EXISTING_ID = text("""
@@ -79,6 +85,28 @@ _FIND_EXISTING_ID = text("""
 _INSERT_PHOTO = text("""
     INSERT INTO core.listing_photos (listing_id, url, sort)
     VALUES (:listing_id, :url, :sort)
+""")
+
+_LOCK_DUPLICATE_MATCH = text("SELECT pg_advisory_xact_lock(CAST(:lock_key AS bigint))")
+
+_INSERT_POSSIBLE_DUPLICATES = text("""
+    INSERT INTO core.listing_duplicates (listing_a_id, listing_b_id, content_hash)
+    SELECT
+        LEAST(incoming.id, candidate.id),
+        GREATEST(incoming.id, candidate.id),
+        incoming.content_hash
+    FROM core.listings AS incoming
+    JOIN core.listings AS candidate
+      ON candidate.content_hash = incoming.content_hash
+     AND candidate.source_id <> incoming.source_id
+     AND candidate.city_id = incoming.city_id
+     AND candidate.country_code = incoming.country_code
+     AND candidate.address = incoming.address
+     AND candidate.rooms = incoming.rooms
+     AND candidate.area_m2 = incoming.area_m2
+     AND candidate.deal_type = incoming.deal_type
+    WHERE incoming.id = :listing_id
+    ON CONFLICT (listing_a_id, listing_b_id) DO NOTHING
 """)
 
 _INSERT_EVENT = text("""
@@ -181,14 +209,22 @@ class PostgresListingStore:
             )
         )
         params["url_hash"] = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-        params["content_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        params["content_hash"] = content_hash
 
         async with self._engine.begin() as connection:
             inserted = await connection.execute(_INSERT_LISTING, params)
-            listing_id = inserted.scalar_one_or_none()
-            created = listing_id is not None
+            row = inserted.mappings().one_or_none()
+            created = row is not None
 
-            if not created:
+            if row is not None:
+                listing_id = row["id"]
+                if listing.price_usd != row["expected_usd"]:
+                    raise ListingPriceMismatchError(
+                        f"price_usd не соответствует курсу {listing.currency}: "
+                        f"ожидается {row['expected_usd']}"
+                    )
+            else:
                 existing = await connection.execute(
                     _FIND_EXISTING_ID,
                     {"source": listing.source, "external_id": listing.external_id},
@@ -198,6 +234,20 @@ class PostgresListingStore:
                     raise UnknownListingReferenceError(
                         "Неизвестный источник, город для указанной страны или валюта"
                     )
+
+            if (
+                created
+                and listing.area_m2 is not None
+                and (listing.address or "").strip()
+            ):
+                lock_key = int.from_bytes(
+                    bytes.fromhex(content_hash[:16]), byteorder="big", signed=True
+                )
+                # Запрос поиска после блокировки увидит уже завершённую вставку.
+                await connection.execute(_LOCK_DUPLICATE_MATCH, {"lock_key": lock_key})
+                await connection.execute(
+                    _INSERT_POSSIBLE_DUPLICATES, {"listing_id": listing_id}
+                )
 
             if created and listing.photos:
                 await connection.execute(
