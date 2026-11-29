@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -105,7 +105,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 		!isBusyGroup(err) {
 		return fmt.Errorf("create consumer group %s: %w", GroupName, err)
 	}
-	slog.Info("consumer group ready", "group", GroupName, "stream", StreamName, "consumer", c.name)
+	log.Printf("consumer group %q ready on stream %q (consumer %q)", GroupName, StreamName, c.name)
 
 	jobs := make(chan redis.XMessage, readCount)
 
@@ -161,7 +161,7 @@ func (c *Consumer) readLoop(ctx context.Context, jobs chan<- redis.XMessage) err
 			if errors.Is(err, redis.Nil) {
 				continue
 			}
-			slog.Warn("consumer: xreadgroup failed", "error", err)
+			log.Printf("xreadgroup: %v", err)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -210,10 +210,8 @@ func (c *Consumer) warnStreamLen(ctx context.Context, warned bool) bool {
 	}
 	warn, state := streamLenWarnState(n, warned, c.lenWarn)
 	if warn {
-		// Русский смысл стаба: «необработанные записи не удаляются» (ТЗ 3.6 —
-		// мягкий порог, без удаления).
-		slog.Warn("stream length above soft threshold, records kept",
-			"stream", StreamName, "length", n, "threshold", c.lenWarn, "consumer", c.name)
+		log.Printf("WARN: stream %s length %d >= soft threshold %d (consumer %s) — необработанные записи не удаляются (ТЗ 3.6)",
+			StreamName, n, c.lenWarn, c.name)
 	}
 	return state
 }
@@ -234,10 +232,9 @@ func (c *Consumer) claimLoop(ctx context.Context, jobs chan<- redis.XMessage) {
 		// непрочитанными). Это WARN-телеметрия: доставку не прерывает и
 		// обрезку не запускает — до безопасной границы стрим не режется.
 		if l, err := c.rdb.XLen(context.WithoutCancel(ctx), StreamName).Result(); err != nil {
-			slog.Warn("consumer: xlen probe failed", "error", err)
+			log.Printf("xlen: %v", err)
 		} else if l > c.lenWarn {
-			slog.Warn("stream length exceeds threshold, consumer may be lagging",
-				"stream", StreamName, "length", l, "threshold", c.lenWarn)
+			log.Printf("WARN: stream %s length %d exceeds threshold %d — consumer may be lagging", StreamName, l, c.lenWarn)
 		}
 		cursor := "0-0"
 		for {
@@ -251,7 +248,7 @@ func (c *Consumer) claimLoop(ctx context.Context, jobs chan<- redis.XMessage) {
 			}).Result()
 			if err != nil {
 				if ctx.Err() == nil {
-					slog.Warn("consumer: xautoclaim failed", "error", err)
+					log.Printf("xautoclaim: %v", err)
 				}
 				break
 			}
@@ -306,9 +303,7 @@ func (c *Consumer) process(ctx context.Context, msg redis.XMessage) {
 	// подхвачена XAUTOCLAIM (minIdle 30 с; eventBudget 25 с меньше порога,
 	// поэтому живой воркер не перезабирается — см. notify.eventBudget).
 	if err := c.handle(ctx, event); err != nil {
-		// Русский смысл стаба: «не подтверждено, запись остаётся в pending».
-		slog.Error("consumer: handle failed, not acked, stays pending",
-			"stream_msg_id", msg.ID, "event_id", event.EventID, "error", err)
+		log.Printf("handle %s (event %s): %v — не подтверждено, запись остаётся в pending", msg.ID, event.EventID, err)
 		return
 	}
 
@@ -317,8 +312,7 @@ func (c *Consumer) process(ctx context.Context, msg redis.XMessage) {
 	// поэтому отдельный контекст.
 	if err := c.rdb.XAck(context.WithoutCancel(ctx), StreamName, GroupName, msg.ID).Err(); err != nil {
 		// Не подтверждено: запись останется в pending, XAUTOCLAIM вернёт её.
-		// Русский смысл стаба: «запись вернётся по XAUTOCLAIM».
-		slog.Warn("consumer: xack failed, record will be reclaimed", "stream_msg_id", msg.ID, "error", err)
+		log.Printf("xack %s: %v", msg.ID, err)
 	}
 }
 
@@ -335,13 +329,12 @@ func (c *Consumer) dead(ctx context.Context, msg redis.XMessage, payload, reason
 		},
 	}).Err()
 	if err != nil {
-		// Русский смысл стаба: «запись не подтверждена».
-		slog.Error("consumer: dead-letter write failed, record not acked", "stream_msg_id", msg.ID, "reason", reason, "error", err)
+		log.Printf("dead-letter %s (reason: %s): %v", msg.ID, reason, err)
 		return
 	}
-	slog.Warn("consumer: bad payload moved to dead stream", "stream_msg_id", msg.ID, "dead_stream", DeadStream, "reason", reason)
+	log.Printf("bad payload %s -> %s: %s", msg.ID, DeadStream, reason)
 	if err := c.rdb.XAck(context.WithoutCancel(ctx), StreamName, GroupName, msg.ID).Err(); err != nil {
-		slog.Warn("consumer: xack dead failed", "stream_msg_id", msg.ID, "error", err)
+		log.Printf("xack dead %s: %v", msg.ID, err)
 	}
 }
 
