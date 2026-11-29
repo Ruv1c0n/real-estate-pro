@@ -384,10 +384,53 @@ async def test_get_out_of_range_listing_id(pg_engine, listing_id):
 
 
 @pytest.mark.anyio
+async def test_create_stores_hashes_in_contract_format(pg_engine, listing_data):
+    store = PostgresListingStore(pg_engine)
+    listing = ListingCreate.model_validate(
+        {
+            **listing_data,
+            "source": "avito",
+            "external_id": "12345",
+            "country": "BY",
+            "city": "Minsk",
+            "address": "ул. Ленина, 10",
+            "rooms": 2,
+            "area_m2": Decimal("45.5"),
+            "deal_type": "rent",
+        }
+    )
+
+    created = await store.create_or_get(listing)
+    assert created.created
+
+    async with pg_engine.connect() as connection:
+        result = await connection.execute(
+            text("""
+                SELECT url_hash, content_hash
+                FROM core.listings
+                WHERE id = :listing_id
+            """),
+            {"listing_id": created.listing.id},
+        )
+        row = result.mappings().one()
+
+    assert row["url_hash"] == (
+        "1fbe48fc4a2d977e26360012fe6fa4b5a4c9adb76aabc04fcad268ba07f50f42"
+    )
+    assert row["content_hash"] == (
+        "d212c0962d08e418db5d32ec75f19c0951d808c1fc2f408187a6a8448c28f094"
+    )
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("second_source", "changes", "second_changes", "expected_pairs"),
     [
-        ("mock", {}, {}, 1),
+        *[
+            pytest.param("mock", {}, {}, 1, id=f"concurrent-match-{attempt}")
+            for attempt in range(1, 5)
+        ],
+        pytest.param("mock", {"rooms": 0}, {}, 1, id="studio"),
         ("avito", {}, {}, 0),
         ("mock", {"area_m2": None}, {}, 0),
         ("mock", {"address": None}, {}, 0),
@@ -440,6 +483,103 @@ async def test_possible_duplicates(
         )
 
     assert pair_count == expected_pairs
+
+
+@pytest.mark.anyio
+async def test_possible_duplicates_limits_candidates_to_first_100(
+    pg_engine, listing_data
+):
+    store = PostgresListingStore(pg_engine)
+    external_id = listing_data["external_id"]
+    listing = ListingCreate.model_validate(
+        {
+            **listing_data,
+            "source": "avito",
+            "address": f"Тестовый адрес {external_id}",
+            "area_m2": Decimal("45.50"),
+        }
+    )
+
+    candidate_ids = []
+    for index in range(101):
+        candidate = listing.model_copy(update={"external_id": f"{external_id}-{index}"})
+        created = await store.create_or_get(candidate)
+        assert created.created
+        candidate_ids.append(created.listing.id)
+
+    incoming = listing.model_copy(update={"source": "mock"})
+    created = await store.create_or_get(incoming)
+    assert created.created
+
+    async with pg_engine.connect() as connection:
+        result = await connection.scalars(
+            text("""
+                SELECT listing_a_id
+                FROM core.listing_duplicates
+                WHERE listing_b_id = :listing_id
+                ORDER BY listing_a_id
+            """),
+            {"listing_id": created.listing.id},
+        )
+        linked_ids = result.all()
+
+    assert len(linked_ids) == 100
+    assert linked_ids == candidate_ids[:100]
+
+
+@pytest.mark.anyio
+async def test_possible_duplicates_skip_candidate_with_changed_address(
+    pg_engine, listing_data
+):
+    store = PostgresListingStore(pg_engine)
+    external_id = listing_data["external_id"]
+    listing = ListingCreate.model_validate(
+        {
+            **listing_data,
+            "source": "avito",
+            "address": f"Тестовый адрес {external_id}",
+            "area_m2": Decimal("45.50"),
+        }
+    )
+
+    first = await store.create_or_get(listing)
+    second_listing = listing.model_copy(
+        update={"source": "mock", "external_id": f"{external_id}-second"}
+    )
+    second = await store.create_or_get(second_listing)
+
+    async with pg_engine.begin() as connection:
+        original_hash = await connection.scalar(
+            text("""
+                UPDATE core.listings
+                SET address = :address
+                WHERE id = :listing_id
+                RETURNING content_hash
+            """),
+            {"address": f"Новый адрес {external_id}", "listing_id": first.listing.id},
+        )
+
+    third_listing = second_listing.model_copy(
+        update={"external_id": f"{external_id}-third"}
+    )
+    third = await store.create_or_get(third_listing)
+
+    async with pg_engine.connect() as connection:
+        third_hash = await connection.scalar(
+            text("SELECT content_hash FROM core.listings WHERE id = :listing_id"),
+            {"listing_id": third.listing.id},
+        )
+        pairs = await connection.execute(
+            text("""
+                SELECT listing_a_id, listing_b_id
+                FROM core.listing_duplicates
+                WHERE listing_b_id IN (:second_id, :third_id)
+            """),
+            {"second_id": second.listing.id, "third_id": third.listing.id},
+        )
+
+    assert original_hash == third_hash
+    assert pairs.all() == [(first.listing.id, second.listing.id)]
 
 
 @pytest.fixture
