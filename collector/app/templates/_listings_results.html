@@ -1,0 +1,107 @@
+<div id="listings-results">
+  {% if api_error %}
+  <div class="alert alert-error" role="alert">
+    <p class="alert-title">Не удалось загрузить объявления</p>
+    <p class="alert-text">{{ api_error }}</p>
+  </div>
+  {% endif %}
+
+  <div class="results-bar">
+    <span>Найдено объявлений: <strong class="tabular">{{ total }}</strong></span>
+    <span class="tabular">Страница {{ filters.page }} из {{ total_pages }}</span>
+  </div>
+
+  {% if not api_error and items|length == 0 %}
+  <div class="empty-state">
+    <h2>По заданным фильтрам объявления не найдены</h2>
+    <p>Попробуйте расширить диапазон цены или площади либо сбросьте выбранный город.</p>
+    <a href="/" class="btn btn-secondary">Сбросить все фильтры</a>
+  </div>
+  {% elif items|length > 0 %}
+  <div class="cards-grid">
+    {% for item in items %}
+    {% set photos = safe_photo_urls(item.photos) %}
+    {% set detail_href = "/item/" ~ item.id ~ ("?back=" ~ ("/?" ~ current_query)|urlencode if current_query else "") %}
+    <article class="card">
+      <a href="{{ detail_href }}" class="card-media" aria-label="{{ item.title or ('Объявление #' ~ item.id) }}">
+        {% if photos %}
+        <img src="{{ photos[0] }}" alt="{{ item.title or 'Фотография объекта' }}" loading="lazy" referrerpolicy="no-referrer">
+        {% else %}
+        <div class="media-fallback">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M3 10.5L12 3l9 7.5" />
+            <path d="M5 9.5V20h14V9.5" />
+            <path d="M9 20v-6h6v6" />
+          </svg>
+          <span>{{ item.city }}, {{ item.country }} · {{ item.rooms|fmt_rooms }}</span>
+        </div>
+        {% endif %}
+      </a>
+
+      <div class="card-body">
+        <div class="card-meta">
+          {{ deal_labels.get(item.deal_type, item.deal_type) }}
+          · {{ item.city }}, {{ item.country }}
+          · {{ item.rooms|fmt_rooms }}
+          {% if item.area_m2 %} · {{ item.area_m2 }} м²{% endif %}
+          {% if item.floor is not none %} · эт. {{ item.floor }}{% endif %}
+        </div>
+
+        <h2 class="card-title">
+          <a href="{{ detail_href }}">
+            {{ item.title or ("Объявление #" ~ item.id) }}
+          </a>
+        </h2>
+
+        {% if item.address %}
+        <p class="card-address">{{ item.address }}</p>
+        {% endif %}
+
+        <div class="card-footer">
+          <div>
+            <div class="price-usd tabular">{{ item.price_usd|fmt_price("USD") }}</div>
+            {% if item.currency != "USD" %}
+            <div class="price-orig tabular">{{ item.price|fmt_price(item.currency) }}</div>
+            {% endif %}
+          </div>
+          {% if item.source == "mock" %}
+          <span class="mock-note">Синтетика · mock</span>
+          {% else %}
+          <span class="card-meta">{{ item.source }}</span>
+          {% endif %}
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+
+  {% if total_pages > 1 %}
+  <nav class="pagination" aria-label="Навигация по страницам">
+    <div style="display: flex; gap: 8px;">
+      {% if filters.page > 1 %}
+      <a
+        class="btn btn-secondary"
+        href="{{ page_url(filters, filters.page - 1) }}"
+        hx-get="{{ page_url(filters, filters.page - 1) }}"
+        hx-target="#listings-results"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+      >Назад</a>
+      {% endif %}
+
+      {% if filters.page < total_pages %}
+      <a
+        class="btn btn-secondary"
+        href="{{ page_url(filters, filters.page + 1) }}"
+        hx-get="{{ page_url(filters, filters.page + 1) }}"
+        hx-target="#listings-results"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+      >Вперёд</a>
+      {% endif %}
+    </div>
+    <span class="card-meta tabular">Показано {{ items|length }} из {{ total }}</span>
+  </nav>
+  {% endif %}
+  {% endif %}
+</div>
