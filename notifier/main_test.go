@@ -23,14 +23,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 
 	"notifier/internal/dicts"
-	"notifier/internal/metrics"
 	"notifier/internal/notify"
 	"notifier/internal/store"
-	"notifier/internal/stream"
 )
 
 // newDictsFake поднимает HTTP-заглушку Core API: GET /api/v1/countries
@@ -247,10 +244,9 @@ func TestHealthReadyRedisDown(t *testing.T) {
 }
 
 // buildStores в memory-режиме (pool == nil): все четыре реализации — memory-*.
-// Полностью офлайн, живая БД не нужна. Счётчики для гейджей deferred/
-// quarantined недоступны (nil) — гейджи не экспонируются (п.4 ревью #125).
+// Полностью офлайн, живая БД не нужна.
 func TestBuildStoresMemoryMode(t *testing.T) {
-	subs, journal, limiter, queue, gauges := buildStores(nil, 30)
+	subs, journal, limiter, queue := buildStores(nil, 30)
 
 	if _, ok := subs.(*store.Memory); !ok {
 		t.Fatalf("subs в memory-режиме: %T, ожидается *store.Memory", subs)
@@ -264,9 +260,6 @@ func TestBuildStoresMemoryMode(t *testing.T) {
 	if _, ok := queue.(*notify.MemoryQueue); !ok {
 		t.Fatalf("queue в memory-режиме: %T, ожидается *notify.MemoryQueue", queue)
 	}
-	if gauges != nil {
-		t.Fatalf("gauges в memory-режиме: %T, ожидается nil (гейджи deferred/quarantined не экспонируются)", gauges)
-	}
 }
 
 // buildStores в db-режиме обязан вернуть Pg-стек по всем четырём точкам:
@@ -278,7 +271,7 @@ func TestBuildStoresDbModePgStack(t *testing.T) {
 	pool := testPool(t)
 	defer pool.Close()
 
-	subs, journal, limiter, queue, gauges := buildStores(pool, 30)
+	subs, journal, limiter, queue := buildStores(pool, 30)
 
 	if _, ok := subs.(*store.Postgres); !ok {
 		t.Fatalf("subs в db-режиме: %T, ожидается *store.Postgres", subs)
@@ -291,9 +284,6 @@ func TestBuildStoresDbModePgStack(t *testing.T) {
 	}
 	if _, ok := queue.(*notify.PgQueue); !ok {
 		t.Fatalf("queue в db-режиме: %T, ожидается *notify.PgQueue", queue)
-	}
-	if _, ok := gauges.(*notify.PgJournal); !ok {
-		t.Fatalf("gauges в db-режиме: %T, ожидается *notify.PgJournal (гейджи deferred/quarantined)", gauges)
 	}
 }
 
@@ -598,97 +588,5 @@ func TestRequestLoggerRejectsMalformedID(t *testing.T) {
 		if matched, err := regexp.MatchString(`^[0-9a-f]{16}$`, got); err != nil || !matched {
 			t.Fatalf("%s: X-Request-ID = %q, ожидается сгенерированный 16-hex (%v)", name, got, err)
 		}
-	}
-}
-
-// Тесты /metrics (карточка 01 плана prod-10of10): эндпоинт на mux отдаёт
-// пром-формат; HTTP-обвязка instrument растит счётчики; поллер гейджей
-// переживает недоступный Redis и обновляет значения на живом.
-
-// TestInstrumentCountsRequests — HTTP-обвязка метрик (п.7d ревью #125):
-// запрос через instrument() растит notifier_http_requests_total по коду
-// и методу. Цепочка вынесена из main в функцию именно затем, чтобы тесты
-// гоняли ту же обвязку, что и прод (раньше она выполнялась только в живом
-// процессе).
-func TestInstrumentCountsRequests(t *testing.T) {
-	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
-	rec := httptest.NewRecorder()
-	instrument(inner).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("instrument вернул %d, ожидается 200 (обвязка не должна ломать ответ)", rec.Code)
-	}
-	// promhttp нормализует метод в нижний регистр (sanitizeMethod): серия
-	// называется method="get", а не method="GET".
-	if got := testutil.ToFloat64(metrics.HTTPRequests.WithLabelValues("200", "get")); got < 1 {
-		t.Fatalf("notifier_http_requests_total{code=200,method=get} = %v, want > 0", got)
-	}
-}
-
-func TestMetricsEndpointOnMux(t *testing.T) {
-	t.Setenv("ADMIN_KEY", "")
-	dictsClient := newDictsFake(t)
-	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
-	t.Cleanup(func() { rdb.Close() })
-
-	mux := newMux(rdb, dictsClient, nil, notify.ModeLog, defaultDebugRateLimitPerMin)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/metrics: %d, ожидается 200", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "notifier_stream_length") {
-		t.Fatal("в /metrics нет наших метрик notifier_*")
-	}
-}
-
-func TestPollOnceToleratesDeadRedis(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
-	t.Cleanup(func() { rdb.Close() })
-
-	// Сброс до нуля перед проходом: тест не должен зависеть от порядка
-	// выполнения (п.7e ревью #125 — гейдж мог остаться с чужого теста).
-	metrics.StreamLength.Set(0)
-
-	// Ошибки Redis не паникуют и не поднимают гейджи: значения остаются
-	// с прошлого прохода (в тесте — нулевые).
-	pollErrBefore := testutil.ToFloat64(metrics.GaugePollErrors)
-	pollOnce(context.Background(), rdb, nil)
-	if got := testutil.ToFloat64(metrics.StreamLength); got != 0 {
-		t.Fatalf("StreamLength после сбоя Redis = %v, want 0", got)
-	}
-	// Неудачный проход зафиксирован счётчиком (п.3 ревью #125): ровно один
-	// инкремент за проход — XPending и XLen при мёртвом Redis падают вместе,
-	// и инкремент в каждой ветке удваивал бы частоту ошибки для алерта.
-	if got := testutil.ToFloat64(metrics.GaugePollErrors); got != pollErrBefore+1 {
-		t.Fatalf("GaugePollErrors = %v, want %v (ровно один неудачный проход)", got, pollErrBefore+1)
-	}
-}
-
-func TestPollOnceSetsGauges(t *testing.T) {
-	rdb := testRedisAddr(t) // скип без живого Redis
-
-	// Наполняем стрим тремя записями и проверяем, что XLEN попал в гейдж.
-	ctx := context.Background()
-	ids := make([]string, 0, 3)
-	t.Cleanup(func() { rdb.XDel(ctx, stream.StreamName, ids...) })
-	for i := 0; i < 3; i++ {
-		id, err := rdb.XAdd(ctx, &redis.XAddArgs{
-			Stream: stream.StreamName,
-			Values: map[string]any{"data": `{"event_id":"550e8400-e29b-41d4-a716-446655440000","id":1,"source":"mock","deal_type":"rent","country":"BY","city":"Minsk","rooms":1,"price":1,"currency":"USD","price_usd":1,"url":"https://example.com/1","created_at":"2026-11-20T10:00:00Z"}`},
-		}).Result()
-		if err != nil {
-			t.Fatalf("XAdd: %v", err)
-		}
-		ids = append(ids, id)
-	}
-
-	pollOnce(ctx, rdb, nil)
-	if got := testutil.ToFloat64(metrics.StreamLength); got < 3 {
-		t.Fatalf("StreamLength = %v, ожидалось >= 3 (стрим общий, могли остаться чужие записи)", got)
 	}
 }
