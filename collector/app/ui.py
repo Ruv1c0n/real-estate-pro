@@ -9,8 +9,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
-from app.config import settings
 from app.core_client import CoreApiClient, CoreApiError
+from app.security import get_settings
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
@@ -123,11 +123,16 @@ def _page_url(filters: dict[str, Any], target_page: int) -> str:
 
 @router.get("/health")
 @router.get("/health/live")
-async def health_live() -> dict[str, Any]:
+async def health_live(request: Request) -> dict[str, Any]:
+    cfg = get_settings(request)
     return {
         "status": "ok",
         "service": "collector",
-        "mock_mode": settings.mock_mode,
+        "mock_mode": cfg.mock_mode,
+        "mock_publish_mode": cfg.mock_publish_mode,
+        "collect_interval_sec": cfg.collect_interval_sec,
+        "rate_limit_rps": cfg.rate_limit_rps,
+        "admin_enabled": cfg.admin_enabled,
     }
 
 
@@ -244,7 +249,7 @@ async def listings_page(
         "countries": countries,
         "cities": cities,
         "sources": sources,
-        "mock_mode": settings.mock_mode,
+        "mock_mode": get_settings(request).mock_mode,
         "current_query": query_str,
         "page_url": _page_url,
     }
@@ -292,7 +297,7 @@ async def listing_detail_page(
             "not_found": not_found,
             "api_error": api_error,
             "back_url": back_url,
-            "mock_mode": settings.mock_mode,
+            "mock_mode": get_settings(request).mock_mode,
         },
         status_code=http_status,
     )
