@@ -1,5 +1,6 @@
-import hashlib
+import logging
 from collections.abc import Awaitable, Callable
+from uuid import uuid4
 
 import simplejson
 from sqlalchemy import text
@@ -7,13 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.listing_events import build_listing_event
 from app.listing_filters import ListingFilters
+from app.listing_hashes import build_content_hash, build_url_hash
 from app.listing_models import ListingCreate
 from app.listing_store import (
     CreateListingResult,
+    ListingPriceMismatchError,
     ListingSearchResult,
     StoredListing,
     UnknownListingReferenceError,
 )
+
+logger = logging.getLogger(__name__)
 
 _LISTING_SELECT = """
     SELECT
@@ -65,7 +70,12 @@ _INSERT_LISTING = text("""
       AND c.name = :city
       AND cur.code = :currency
     ON CONFLICT (source_id, external_id) DO NOTHING
-    RETURNING id
+    RETURNING id, (
+        -- Для положительных NUMERIC round соответствует ROUND_HALF_UP (ТЗ 3.2).
+        SELECT round(core.listings.price * cur.rate_to_usd)
+        FROM core.currencies AS cur
+        WHERE cur.code = core.listings.currency_code
+    ) AS expected_usd
 """)
 
 _FIND_EXISTING_ID = text("""
@@ -80,6 +90,33 @@ _INSERT_PHOTO = text("""
     VALUES (:listing_id, :url, :sort)
 """)
 
+_LOCK_DUPLICATE_MATCH = text("SELECT pg_advisory_xact_lock(CAST(:lock_key AS bigint))")
+
+# Условия JOIN сверяют поля из build_content_hash().
+# Формат описан в разделе «Дедупликация объявлений» docs/contracts.md.
+_INSERT_POSSIBLE_DUPLICATES = text("""
+    INSERT INTO core.listing_duplicates (listing_a_id, listing_b_id, content_hash)
+    SELECT
+        LEAST(incoming.id, candidate.id),
+        GREATEST(incoming.id, candidate.id),
+        incoming.content_hash
+    FROM core.listings AS incoming
+    JOIN core.listings AS candidate
+      ON candidate.content_hash = incoming.content_hash
+     AND candidate.source_id <> incoming.source_id
+     AND candidate.city_id = incoming.city_id
+     AND candidate.country_code = incoming.country_code
+     AND candidate.address = incoming.address
+     AND candidate.rooms = incoming.rooms
+     AND candidate.area_m2 = incoming.area_m2
+     AND candidate.deal_type = incoming.deal_type
+    WHERE incoming.id = :listing_id
+    ORDER BY candidate.id
+    LIMIT 100
+    ON CONFLICT (listing_a_id, listing_b_id) DO NOTHING
+    RETURNING listing_a_id, listing_b_id
+""")
+
 _INSERT_EVENT = text("""
     INSERT INTO core.outbox_events (event_id, kind, listing_id, payload)
     VALUES (:event_id, :kind, :listing_id, CAST(CAST(:payload AS text) AS jsonb))
@@ -89,6 +126,22 @@ _NEXT_PENDING_EVENT = text("""
     SELECT id, CAST(payload AS text) AS payload_json
     FROM core.outbox_events
     WHERE kind = 'listing_new' AND published_at IS NULL
+    ORDER BY id
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+""")
+
+_HAS_PENDING_CACHE_INVALIDATION = text("""
+    SELECT EXISTS (
+        SELECT 1 FROM core.outbox_events
+        WHERE kind = 'cache_invalidate' AND published_at IS NULL
+    )
+""")
+
+_NEXT_CACHE_INVALIDATION = text("""
+    SELECT id
+    FROM core.outbox_events
+    WHERE kind = 'cache_invalidate' AND published_at IS NULL
     ORDER BY id
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -147,31 +200,42 @@ class PostgresListingStore:
         params = listing.model_dump(exclude={"photos"})
         params["url"] = str(listing.url)
 
-        # Историческое имя url_hash: SHA-256 от пары source|external_id.
-        identity = f"{listing.source}|{listing.external_id}"
-
-        # Для поиска возможных дублей: SHA-256 от city|country|address|rooms|area|deal_type.
-        # Пустой адрес и отсутствующая площадь дают пустые поля, площадь имеет два знака.
-        area = "" if listing.area_m2 is None else format(listing.area_m2, ".2f")
-        content = "|".join(
-            (
-                listing.city,
-                listing.country,
-                listing.address or "",
-                str(listing.rooms),
-                area,
-                listing.deal_type,
-            )
+        params["url_hash"] = build_url_hash(listing.source, listing.external_id)
+        content_hash = build_content_hash(
+            city=listing.city,
+            country=listing.country,
+            address=listing.address,
+            rooms=listing.rooms,
+            area_m2=listing.area_m2,
+            deal_type=listing.deal_type,
         )
-        params["url_hash"] = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-        params["content_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        params["content_hash"] = content_hash
 
+        inserted_pairs = []
         async with self._engine.begin() as connection:
             inserted = await connection.execute(_INSERT_LISTING, params)
-            listing_id = inserted.scalar_one_or_none()
-            created = listing_id is not None
+            row = inserted.mappings().one_or_none()
+            created = row is not None
 
-            if not created:
+            if row is not None:
+                listing_id = row["id"]
+                expected_usd = row["expected_usd"]
+                if listing.price_usd != expected_usd:
+                    logger.warning(
+                        "price_usd mismatch: source=%s external_id=%s currency=%s "
+                        "price=%s price_usd=%s expected_usd=%s",
+                        listing.source,
+                        listing.external_id,
+                        listing.currency,
+                        listing.price,
+                        listing.price_usd,
+                        expected_usd,
+                    )
+                    raise ListingPriceMismatchError(
+                        f"price_usd не соответствует курсу {listing.currency}: "
+                        f"ожидается {expected_usd}"
+                    )
+            else:
                 existing = await connection.execute(
                     _FIND_EXISTING_ID,
                     {"source": listing.source, "external_id": listing.external_id},
@@ -181,6 +245,23 @@ class PostgresListingStore:
                     raise UnknownListingReferenceError(
                         "Неизвестный источник, город для указанной страны или валюта"
                     )
+
+            if (
+                created
+                and listing.area_m2 is not None
+                and (listing.address or "").strip()
+            ):
+                # Первые 16 hex-символов дают 64-битный ключ.
+                # pg_advisory_xact_lock принимает его как signed bigint.
+                lock_key = int.from_bytes(
+                    bytes.fromhex(content_hash[:16]), byteorder="big", signed=True
+                )
+                # Запрос поиска после блокировки увидит уже завершённую вставку.
+                await connection.execute(_LOCK_DUPLICATE_MATCH, {"lock_key": lock_key})
+                pairs = await connection.execute(
+                    _INSERT_POSSIBLE_DUPLICATES, {"listing_id": listing_id}
+                )
+                inserted_pairs = pairs.all()
 
             if created and listing.photos:
                 await connection.execute(
@@ -199,15 +280,32 @@ class PostgresListingStore:
                 event = build_listing_event(stored)
                 await connection.execute(
                     _INSERT_EVENT,
-                    {
-                        "event_id": event.event_id,
-                        "kind": event.kind,
-                        "listing_id": listing_id,
-                        "payload": simplejson.dumps(event.payload, use_decimal=True),
-                    },
+                    [
+                        {
+                            "event_id": event.event_id,
+                            "kind": event.kind,
+                            "listing_id": listing_id,
+                            "payload": simplejson.dumps(
+                                event.payload, use_decimal=True
+                            ),
+                        },
+                        {
+                            "event_id": uuid4(),
+                            "kind": "cache_invalidate",
+                            "listing_id": None,
+                            "payload": "{}",
+                        },
+                    ],
                 )
 
-            return CreateListingResult(listing=stored, created=created)
+        for listing_a_id, listing_b_id in inserted_pairs:
+            logger.info(
+                "Possible duplicate linked: listing_a_id=%s listing_b_id=%s",
+                listing_a_id,
+                listing_b_id,
+            )
+
+        return CreateListingResult(listing=stored, created=created)
 
     async def publish_next(
         self,
@@ -223,6 +321,20 @@ class PostgresListingStore:
             await publish(payload)
 
             await connection.execute(_MARK_EVENT_PUBLISHED, {"event_id": row["id"]})
+            return True
+
+    async def has_pending_cache_invalidation(self) -> bool:
+        async with self._engine.connect() as connection:
+            return bool(await connection.scalar(_HAS_PENDING_CACHE_INVALIDATION))
+
+    async def invalidate_next(self, invalidate: Callable[[], Awaitable[None]]) -> bool:
+        async with self._engine.begin() as connection:
+            event_id = await connection.scalar(_NEXT_CACHE_INVALIDATION)
+            if event_id is None:
+                return False
+
+            await invalidate()
+            await connection.execute(_MARK_EVENT_PUBLISHED, {"event_id": event_id})
             return True
 
     async def search(self, filters: ListingFilters) -> ListingSearchResult:

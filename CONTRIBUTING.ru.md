@@ -78,7 +78,11 @@ docker compose up -d postgres redis
 # скорректируйте, если меняли POSTGRES_USER, POSTGRES_PASSWORD или POSTGRES_PORT в .env)
 docker compose exec postgres psql -U app -d realestate -c "CREATE DATABASE realestate_test;"
 cd notifier
-NOTIFIER_TEST_DSN='host=127.0.0.1 port=5432 user=app password=app dbname=realestate_test' go test ./...
+# -p 1: пакеты go test запускаются последовательно — TestMain пакетов
+# notify и store работают с одним NOTIFIER_TEST_DSN (накат миграций и
+# TRUNCATE в одной схеме), параллельный прогон пакетов даёт гонки;
+# так же идёт CI.
+NOTIFIER_TEST_DSN='host=127.0.0.1 port=5432 user=app password=app dbname=realestate_test' go test -p 1 ./...
 ```
 
 ### Карантин доставки
