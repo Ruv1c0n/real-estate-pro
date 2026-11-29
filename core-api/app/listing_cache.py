@@ -1,8 +1,9 @@
 import hashlib
 import json
+import logging
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from decimal import Decimal
+from time import monotonic
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -10,6 +11,9 @@ from redis.exceptions import RedisError
 from app.listing_filters import ListingFilters
 
 CACHE_VERSION_KEY = "cache:version"
+CACHE_WARNING_INTERVAL_SECONDS = 60
+
+logger = logging.getLogger(__name__)
 
 
 def _decimal_for_key(value: Decimal) -> str:
@@ -46,12 +50,20 @@ class ListingPageCache:
         self._redis = redis
         self._ttl_seconds = ttl_seconds
         self._has_pending_invalidation = has_pending_invalidation
+        self._next_warning_at = float("-inf")
+
+    def _warn_about_cache_failure(self, exc: RedisError | ValueError) -> None:
+        now = monotonic()
+        if now >= self._next_warning_at:
+            self._next_warning_at = now + CACHE_WARNING_INTERVAL_SECONDS
+            logger.warning("Listings cache unavailable; serving from DB: %s", exc)
 
     async def get_or_load(
         self, filters: ListingFilters, load: Callable[[], Awaitable[str]]
     ) -> str:
         if await self._has_pending_invalidation():
             return await load()
+
         key = None
         try:
             version = await self._redis.get(CACHE_VERSION_KEY)
@@ -65,11 +77,14 @@ class ListingPageCache:
                 cached = await self._redis.get(key)
                 if cached is not None:
                     return cached
-        except (RedisError, ValueError):
+        except (RedisError, ValueError) as exc:
             key = None
+            self._warn_about_cache_failure(exc)
 
         body = await load()
         if key is not None:
-            with suppress(RedisError):
+            try:
                 await self._redis.set(key, body, ex=self._ttl_seconds)
+            except RedisError as exc:
+                self._warn_about_cache_failure(exc)
         return body

@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from threading import Event
@@ -300,18 +301,31 @@ def test_listings_cache_hit_keeps_exact_json(
 
 
 @pytest.mark.parametrize("operation", ["get", "set"])
-def test_listings_fall_back_when_redis_fails(client, redis_client, payload, operation):
+def test_listings_fall_back_when_redis_fails(
+    client, redis_client, payload, operation, caplog, monkeypatch
+):
+    cache_clock = Mock()
+    monkeypatch.setattr("app.listing_cache.monotonic", cache_clock)
     if operation == "set":
-        redis_client.get.side_effect = ["7", None]
+        redis_client.get.side_effect = ["7", None] * 3
     getattr(redis_client, operation).side_effect = RedisConnectionError(
         "Redis unavailable"
     )
+    caplog.set_level(logging.WARNING, logger="app.listing_cache")
 
     assert client.post(URL, json=payload).status_code == 201
-    response = client.get(URL)
-
-    assert response.status_code == 200, response.text
-    assert response.json()["total"] == 1
+    for now, expected_warnings in ((100.0, 1), (159.0, 1), (160.0, 2)):
+        cache_clock.return_value = now
+        response = client.get(URL)
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == 1
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "app.listing_cache" and record.levelno == logging.WARNING
+        ]
+        assert len(warnings) == expected_warnings
+    assert all("Redis unavailable" in warning for warning in warnings)
 
 
 def test_listings_skip_cache_until_invalidation_is_processed(

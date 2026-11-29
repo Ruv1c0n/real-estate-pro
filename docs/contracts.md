@@ -15,8 +15,7 @@ Collector приводит написания городов к справочн
 
 ## Поток данных
 
-Collector отправляет объявление в Core API. Core API сохраняет объявление и outbox-задание одной транзакцией; фоновый обработчик публикует событие в Redis Streams. Notifier сохраняет задания доставки и отправляет уведомления в Telegram.
-
+Collector отправляет объявление в Core API. Core API сохраняет объявление и два outbox-задания (`listing_new` и `cache_invalidate`) одной транзакцией. Фоновый обработчик публикует событие `listing_new` в стрим `listings.new`. Notifier сохраняет задания доставки и отправляет уведомления в Telegram.
 Дубль по `(source, external_id)` возвращает существующую запись без обновления и нового события.
 
 ## 1. POST /api/v1/listings (Collector → Core API)
@@ -82,7 +81,7 @@ Collector отправляет объявление в Core API. Core API сох
 
 Ответы:
 
-- `201 Created` — объявление и outbox-задание сохранены; публикация выполняется асинхронно:
+- `201 Created` — объявление и outbox-задания сохранены. Публикация события и инвалидация кэша выполняются асинхронно.
 
   ```json
   {"id": 123, "created": true}
@@ -157,6 +156,12 @@ Stream: **`listings.new`**. Поле Redis-записи **`data`** содерж�
 | `GET /api/v1/listings` | `{items, total, page, size}`; `items` — карточки |
 
 Фильтры списка: `deal_type`, `country`, `city`, `price_min`, `price_max` (USD), `rooms`, `area_min`, `area_max`, `source`. Если задан город, нужна страна. Сортировка: `price_asc`, `price_desc`, `date_asc`, `date_desc` (по умолчанию), затем `id` в том же направлении. `page` ≥1, по умолчанию 1; `size` 1–100, по умолчанию 20. Пустая страница возвращается с 200. Ошибки JSON API имеют формат `{error, message}`.
+
+Страницы списка хранятся в Redis под ключами `cache:listings:v{version}:{digest}`. Версия берётся из `cache:version`.
+
+Задание `cache_invalidate` имеет `payload = {}` и `listing_id = NULL`. Воркер Core API выполняет для него `INCR cache:version` без публикации в Redis Streams.
+
+Для подсчёта событий, ожидающих публикации в `listings.new`, фильтруйте `core.outbox_events` по `kind = 'listing_new' AND published_at IS NULL`.
 
 `RawListing` — общий внутренний формат Collector. Адаптер преобразует в него ответ API, mock читает его из дампа; структура внешнего API и RawListing описываются отдельно при реализации адаптера. Синтетический дамп: ≥500 объектов, ≥5 стран, ≥10 городов.
 
