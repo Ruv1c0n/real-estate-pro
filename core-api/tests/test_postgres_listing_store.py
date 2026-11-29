@@ -23,6 +23,7 @@ from app.outbox import (
 )
 from app.postgres_listing_store import PostgresListingStore
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -428,17 +429,34 @@ async def test_create_stores_hashes_in_contract_format(pg_engine, listing_data):
 
 
 @pytest.mark.anyio
-async def test_cache_invalidation_retries_after_redis_failure(outbox_listing):
+@pytest.mark.parametrize("failure", ["connection", "timeout"])
+async def test_cache_invalidation_retries_after_redis_failure(
+    outbox_listing, failure, monkeypatch
+):
     engine, store, _ = outbox_listing
     redis = AsyncMock()
-    redis.incr.side_effect = RedisConnectionError("Redis unavailable")
+
+    async def slow_increment(_key):
+        await asyncio.sleep(0.1)
+        return 1
+
+    if failure == "timeout":
+        monkeypatch.setattr(
+            "app.outbox.CACHE_REDIS_TIMEOUT_SECONDS", 0.01, raising=False
+        )
+        redis.incr.side_effect = slow_increment
+        expected_error = RedisTimeoutError
+    else:
+        redis.incr.side_effect = RedisConnectionError("Redis unavailable")
+        expected_error = RedisConnectionError
+
     statement = text("""
         SELECT published_at
         FROM core.outbox_events
         WHERE kind = 'cache_invalidate'
     """)
 
-    with pytest.raises(RedisConnectionError):
+    with pytest.raises(expected_error):
         await store.invalidate_next(partial(invalidate_listings_cache, redis))
 
     assert await store.has_pending_cache_invalidation()
