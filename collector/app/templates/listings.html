@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+
+{% block title %}Каталог объявлений — Real Estate Pro{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Каталог объявлений</h1>
+  <p class="page-subtitle">
+    Поиск недвижимости по данным Core API: фильтрация по стране, городу, цене в USD, комнатам, площади и источнику.
+  </p>
+</div>
+
+<form
+  id="filters-form"
+  class="filters-panel"
+  method="get"
+  action="/"
+  hx-get="/"
+  hx-target="#listings-results"
+  hx-swap="outerHTML"
+  hx-push-url="true"
+  hx-indicator="#loading-indicator"
+>
+  <div class="filters-grid">
+    <div class="field">
+      <label for="deal_type">Тип сделки</label>
+      <select id="deal_type" name="deal_type">
+        <option value="">Любой</option>
+        <option value="rent" {% if filters.deal_type == "rent" %}selected{% endif %}>Аренда</option>
+        <option value="sale" {% if filters.deal_type == "sale" %}selected{% endif %}>Продажа</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="country">Страна</label>
+      <select
+        id="country"
+        name="country"
+        hx-get="/ui/cities"
+        hx-target="#city"
+        hx-swap="outerHTML"
+        hx-include="#country"
+      >
+        <option value="">Все страны</option>
+        {% for c in countries %}
+        <option value="{{ c.code }}" {% if filters.country == c.code %}selected{% endif %}>
+          {{ c.code }} — {{ c.name }}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+
+    {% include "_city_options.html" %}
+
+    <div class="field">
+      <label for="rooms">Комнат</label>
+      <select id="rooms" name="rooms">
+        <option value="">Любое количество</option>
+        <option value="0" {% if filters.rooms == "0" %}selected{% endif %}>Студия (0)</option>
+        <option value="1" {% if filters.rooms == "1" %}selected{% endif %}>1 комната</option>
+        <option value="2" {% if filters.rooms == "2" %}selected{% endif %}>2 комнаты</option>
+        <option value="3" {% if filters.rooms == "3" %}selected{% endif %}>3 комнаты</option>
+        <option value="4" {% if filters.rooms == "4" %}selected{% endif %}>4 комнаты</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="price_min">Цена от (USD)</label>
+      <input
+        id="price_min"
+        name="price_min"
+        type="number"
+        min="0"
+        step="1"
+        placeholder="Например, 300"
+        value="{{ filters.price_min or '' }}"
+      >
+    </div>
+
+    <div class="field">
+      <label for="price_max">Цена до (USD)</label>
+      <input
+        id="price_max"
+        name="price_max"
+        type="number"
+        min="0"
+        step="1"
+        placeholder="Например, 150000"
+        value="{{ filters.price_max or '' }}"
+      >
+    </div>
+
+    <div class="field">
+      <label for="area_min">Площадь от (м²)</label>
+      <input
+        id="area_min"
+        name="area_min"
+        type="number"
+        min="0"
+        step="0.5"
+        placeholder="От"
+        value="{{ filters.area_min or '' }}"
+      >
+    </div>
+
+    <div class="field">
+      <label for="area_max">Площадь до (м²)</label>
+      <input
+        id="area_max"
+        name="area_max"
+        type="number"
+        min="0"
+        step="0.5"
+        placeholder="До"
+        value="{{ filters.area_max or '' }}"
+      >
+    </div>
+
+    <div class="field">
+      <label for="source">Источник</label>
+      <select id="source" name="source">
+        <option value="">Все источники</option>
+        {% for s in sources %}
+        <option value="{{ s.code }}" {% if filters.source == s.code %}selected{% endif %}>
+          {{ s.name }} ({{ s.code }})
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="sort">Сортировка</label>
+      <select id="sort" name="sort">
+        {% for key, label in sort_labels.items() %}
+        <option value="{{ key }}" {% if filters.sort == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="size">На странице</label>
+      <select id="size" name="size">
+        {% for opt in [12, 20, 40, 60] %}
+        <option value="{{ opt }}" {% if filters.size == opt %}selected{% endif %}>{{ opt }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <div class="filters-actions">
+    <div style="display: flex; gap: 10px; align-items: center;">
+      <button type="submit" class="btn btn-primary">Применить фильтры</button>
+      <a href="/" class="btn btn-secondary">Сбросить</a>
+      <span id="loading-indicator" class="htmx-indicator">Обновляем список…</span>
+    </div>
+    <span class="card-meta">Город фильтруется в паре со страной (требование Core API)</span>
+  </div>
+</form>
+
+{% include "_listings_results.html" %}
+{% endblock %}

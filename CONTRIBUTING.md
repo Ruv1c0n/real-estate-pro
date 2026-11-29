@@ -82,7 +82,10 @@ docker compose up -d postgres redis
 # adjust if you changed POSTGRES_USER, POSTGRES_PASSWORD or POSTGRES_PORT in .env)
 docker compose exec postgres psql -U app -d realestate -c "CREATE DATABASE realestate_test;"
 cd notifier
-NOTIFIER_TEST_DSN='host=127.0.0.1 port=5432 user=app password=app dbname=realestate_test' go test ./...
+# -p 1: run test packages sequentially — the notify and store TestMains
+# share one NOTIFIER_TEST_DSN (migrations + TRUNCATE in the same schema),
+# so a parallel package run races with each other; CI runs the same way.
+NOTIFIER_TEST_DSN='host=127.0.0.1 port=5432 user=app password=app dbname=realestate_test' go test -p 1 ./...
 ```
 
 ### Delivery quarantine
