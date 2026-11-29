@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -346,6 +347,35 @@ def test_listings_fall_back_when_redis_fails(
         ]
         assert len(warnings) == expected_warnings
     assert all("Redis unavailable" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("operation", ["get", "set"])
+def test_listings_fall_back_when_redis_times_out(
+    client, redis_client, payload, operation, monkeypatch
+):
+    finished = False
+
+    async def slow_redis_call(*args, **kwargs):
+        nonlocal finished
+        await asyncio.sleep(0.1)
+        finished = True
+
+    monkeypatch.setattr(
+        "app.listing_cache.CACHE_REDIS_TIMEOUT_SECONDS", 0.01, raising=False
+    )
+    if operation == "set":
+        redis_client.get.side_effect = ["7", None]
+
+    redis_call = getattr(redis_client, operation)
+    redis_call.side_effect = slow_redis_call
+
+    assert client.post(URL, json=payload).status_code == 201
+    response = client.get(URL)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    assert not finished
+    redis_call.assert_awaited_once()
 
 
 def test_listings_skip_cache_until_invalidation_is_processed(

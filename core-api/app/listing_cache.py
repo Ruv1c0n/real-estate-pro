@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import logging
@@ -11,6 +12,7 @@ from redis.exceptions import RedisError
 from app.listing_filters import ListingFilters
 
 CACHE_VERSION_KEY = "cache:version"
+CACHE_REDIS_TIMEOUT_SECONDS = 0.3
 CACHE_WARNING_INTERVAL_SECONDS = 60
 
 logger = logging.getLogger(__name__)
@@ -52,11 +54,16 @@ class ListingPageCache:
         self._has_pending_invalidation = has_pending_invalidation
         self._next_warning_at = float("-inf")
 
-    def _warn_about_cache_failure(self, exc: RedisError | ValueError) -> None:
+    def _warn_about_cache_failure(
+        self, exc: RedisError | ValueError | TimeoutError
+    ) -> None:
         now = monotonic()
         if now >= self._next_warning_at:
             self._next_warning_at = now + CACHE_WARNING_INTERVAL_SECONDS
-            logger.warning("Listings cache unavailable; serving from DB: %s", exc)
+            logger.warning(
+                "Listings cache unavailable; serving from DB: %s",
+                str(exc) or type(exc).__name__,
+            )
 
     async def get_or_load(
         self, filters: ListingFilters, load: Callable[[], Awaitable[str]]
@@ -66,25 +73,27 @@ class ListingPageCache:
 
         key = None
         try:
-            version = await self._redis.get(CACHE_VERSION_KEY)
-            if version is None:
-                initialized = await self._redis.set(CACHE_VERSION_KEY, "0", nx=True)
-                version = (
-                    "0" if initialized else await self._redis.get(CACHE_VERSION_KEY)
-                )
-            if version is not None:
-                key = listing_cache_key(filters, int(version))
-                cached = await self._redis.get(key)
-                if cached is not None:
-                    return cached
-        except (RedisError, ValueError) as exc:
+            async with asyncio.timeout(CACHE_REDIS_TIMEOUT_SECONDS):
+                version = await self._redis.get(CACHE_VERSION_KEY)
+                if version is None:
+                    initialized = await self._redis.set(CACHE_VERSION_KEY, "0", nx=True)
+                    version = (
+                        "0" if initialized else await self._redis.get(CACHE_VERSION_KEY)
+                    )
+                if version is not None:
+                    key = listing_cache_key(filters, int(version))
+                    cached = await self._redis.get(key)
+                    if cached is not None:
+                        return cached
+        except (RedisError, ValueError, TimeoutError) as exc:
             key = None
             self._warn_about_cache_failure(exc)
 
         body = await load()
         if key is not None:
             try:
-                await self._redis.set(key, body, ex=self._ttl_seconds)
-            except RedisError as exc:
+                async with asyncio.timeout(CACHE_REDIS_TIMEOUT_SECONDS):
+                    await self._redis.set(key, body, ex=self._ttl_seconds)
+            except (RedisError, TimeoutError) as exc:
                 self._warn_about_cache_failure(exc)
         return body

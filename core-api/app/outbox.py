@@ -2,17 +2,32 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
+from time import monotonic
 from typing import Protocol
 
 import simplejson
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
-from app.listing_cache import CACHE_VERSION_KEY
+from app.listing_cache import CACHE_REDIS_TIMEOUT_SECONDS, CACHE_VERSION_KEY
+
+OUTBOX_REDIS_MAX_BACKOFF_SECONDS = 30.0
+OUTBOX_REDIS_WARNING_INTERVAL_SECONDS = 60.0
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _OutboxOperation:
+    name: str
+    process_next: Callable[[], Awaitable[bool]]
+    next_attempt_at: float = float("-inf")
+    next_warning_at: float = float("-inf")
+    redis_retry_delay: float = 0.0
 
 
 class OutboxStore(Protocol):
@@ -28,7 +43,11 @@ async def publish_listing_event(redis: Redis, payload: dict[str, object]) -> Non
 
 
 async def invalidate_listings_cache(redis: Redis) -> None:
-    await redis.incr(CACHE_VERSION_KEY)
+    try:
+        async with asyncio.timeout(CACHE_REDIS_TIMEOUT_SECONDS):
+            await redis.incr(CACHE_VERSION_KEY)
+    except TimeoutError as exc:
+        raise RedisTimeoutError(f"INCR {CACHE_VERSION_KEY} timed out") from exc
 
 
 async def run_outbox_worker(
@@ -41,35 +60,52 @@ async def run_outbox_worker(
     | None = None,
 ) -> None:
     publish = partial(publish_listing_event, redis)
-    operations: list[Callable[[], Awaitable[bool]]] = [
-        partial(store.publish_next, publish),
-    ]
+    operations = [_OutboxOperation("publish", partial(store.publish_next, publish))]
 
     if invalidate_next is not None:
         invalidate = partial(invalidate_listings_cache, redis)
-        operations.append(partial(invalidate_next, invalidate))
+        operations.append(
+            _OutboxOperation("cache_invalidate", partial(invalidate_next, invalidate))
+        )
 
     while not stop.is_set():
-        processed_any = False
-        had_error = False
+        for operation in operations:
+            if monotonic() < operation.next_attempt_at:
+                continue
 
-        for process_next in operations:
             try:
-                processed = await process_next()
+                processed = await operation.process_next()
             except RedisError as exc:
-                had_error = True
-                logger.warning("Outbox Redis operation failed: %s", exc)
+                delay = (
+                    operation.redis_retry_delay * 2
+                    if operation.redis_retry_delay
+                    else poll_interval
+                )
+                operation.redis_retry_delay = min(
+                    delay, OUTBOX_REDIS_MAX_BACKOFF_SECONDS
+                )
+                now = monotonic()
+                operation.next_attempt_at = now + operation.redis_retry_delay
+                if now >= operation.next_warning_at:
+                    operation.next_warning_at = (
+                        now + OUTBOX_REDIS_WARNING_INTERVAL_SECONDS
+                    )
+                    logger.warning("Outbox %s failed: %s", operation.name, exc)
             except (OSError, PoolTimeoutError) as exc:
-                had_error = True
-                logger.warning("Outbox database connection unavailable: %s", exc)
+                operation.next_attempt_at = monotonic() + poll_interval
+                logger.warning(
+                    "Outbox %s database connection unavailable: %s", operation.name, exc
+                )
             except Exception:
-                had_error = True
-                logger.exception("Outbox operation failed; will retry")
+                operation.next_attempt_at = monotonic() + poll_interval
+                logger.exception("Outbox %s failed; will retry", operation.name)
             else:
-                processed_any = processed_any or processed
+                operation.redis_retry_delay = 0.0
+                operation.next_attempt_at = monotonic() + (
+                    0 if processed else poll_interval
+                )
 
-        if processed_any and not had_error:
-            continue
-
-        with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=poll_interval)
+        delay = min(operation.next_attempt_at for operation in operations) - monotonic()
+        if delay > 0:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=delay)
