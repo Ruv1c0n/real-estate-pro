@@ -302,7 +302,7 @@ func (m *mockQueue) PopBatch(context.Context, int) ([]DeferredJob, error) {
 	return m.popResult, nil
 }
 
-func (m *mockQueue) Mark(_ context.Context, job DeferredJob, _, status string) error {
+func (m *mockQueue) Mark(_ context.Context, job DeferredJob, _, status, _ string) error {
 	if m.markErr != nil {
 		return m.markErr
 	}
@@ -624,7 +624,7 @@ func TestMemoryQueueMarkDropRemovesJob(t *testing.T) {
 	if err != nil || len(jobs) != 1 {
 		t.Fatalf("PopBatch: %v, %d заданий", err, len(jobs))
 	}
-	if err := q.Mark(ctx, jobs[0], ModeLog, StatusDropped); err != nil {
+	if err := q.Mark(ctx, jobs[0], ModeLog, StatusDropped, ""); err != nil {
 		t.Fatalf("Mark(drop): %v", err)
 	}
 	if n := queueLen(q); n != 0 {
@@ -1047,7 +1047,7 @@ func TestMemoryQueuePostponeInflightVisible(t *testing.T) {
 	if err := q.Postpone(ctx, 100, e, ModeLog); err != nil {
 		t.Fatalf("postpone inflight: %v", err)
 	}
-	if err := q.Mark(ctx, jobs[0], ModeLog, StatusSent); err != nil {
+	if err := q.Mark(ctx, jobs[0], ModeLog, StatusSent, ""); err != nil {
 		t.Fatalf("mark: %v", err)
 	}
 	if err := q.Postpone(ctx, 100, e, ModeLog); err != nil {

@@ -175,7 +175,7 @@ func TestPgQueueMarkRetryMovesAvailableAt(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("len(jobs) = %d, want 1", len(jobs))
 	}
-	if err := q.Mark(ctx, jobs[0], ModeLog, StatusRetry); err != nil {
+	if err := q.Mark(ctx, jobs[0], ModeLog, StatusRetry, ""); err != nil {
 		t.Fatalf("Mark(retry): %v", err)
 	}
 
@@ -232,7 +232,7 @@ func TestPgQueueMarkRetryKeepsJob(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("len(jobs) = %d, want 1", len(jobs))
 	}
-	if err := q.Mark(ctx, jobs[0], ModeLog, StatusRetry); err != nil {
+	if err := q.Mark(ctx, jobs[0], ModeLog, StatusRetry, ""); err != nil {
 		t.Fatalf("Mark(retry): %v", err)
 	}
 
@@ -260,9 +260,10 @@ func TestPgQueueMarkSetsStatusAndSentAt(t *testing.T) {
 	cases := []struct {
 		status string
 		want   string
+		reason string // причина в Mark — как её передаёт flushJob
 	}{
-		{StatusSent, "sent"},
-		{StatusUnknown, "unknown"},
+		{StatusSent, "sent", ""},
+		{StatusUnknown, "unknown", "telegram: connection reset"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.status, func(t *testing.T) {
@@ -276,15 +277,16 @@ func TestPgQueueMarkSetsStatusAndSentAt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("PopBatch: %v", err)
 			}
-			if err := q.Mark(ctx, jobs[0], ModeLog, tc.status); err != nil {
+			if err := q.Mark(ctx, jobs[0], ModeLog, tc.status, tc.reason); err != nil {
 				t.Fatalf("Mark: %v", err)
 			}
 
 			var status string
 			var sentAt *time.Time
+			var reason *string
 			if err := testPool.QueryRow(ctx,
-				"SELECT status, sent_at FROM notifier.notifications_log WHERE chat_id = 100 AND listing_id = 1").
-				Scan(&status, &sentAt); err != nil {
+				"SELECT status, sent_at, reason FROM notifier.notifications_log WHERE chat_id = 100 AND listing_id = 1").
+				Scan(&status, &sentAt, &reason); err != nil {
 				t.Fatalf("select: %v", err)
 			}
 			if status != tc.want {
@@ -292,6 +294,19 @@ func TestPgQueueMarkSetsStatusAndSentAt(t *testing.T) {
 			}
 			if sentAt == nil {
 				t.Error("sent_at = NULL, want заполнен")
+			}
+			// Статус и причина пишутся одним UPDATE: sent — reason NULL
+			// (CHECK 0003 допускает reason только для unknown/failed),
+			// unknown — причина сохранена (ТЗ 4.3), без отдельного Record.
+			switch tc.status {
+			case StatusSent:
+				if reason != nil {
+					t.Errorf("reason = %q, want NULL", *reason)
+				}
+			case StatusUnknown:
+				if reason == nil || *reason != tc.reason {
+					t.Errorf("reason = %v, want %q", reason, tc.reason)
+				}
 			}
 		})
 	}
@@ -356,7 +371,7 @@ func TestPgQueuePopBatchQuarantinesBadRow(t *testing.T) {
 
 	// Как во флушере: первый Mark коммитит транзакцию PopBatch — вместе с
 	// ней уходит в БД и карантин битой строки.
-	if err := q.Mark(ctx, jobs[0], ModeLog, StatusSent); err != nil {
+	if err := q.Mark(ctx, jobs[0], ModeLog, StatusSent, ""); err != nil {
 		t.Fatalf("Mark: %v", err)
 	}
 

@@ -77,7 +77,10 @@ func (q *MemoryQueue) PopBatch(_ context.Context, limit int) ([]DeferredJob, err
 // снова видит дедуп Postpone);
 // drop — снимаем пометку и убираем задание БЕЗ отправки (получатель удалён,
 // ТЗ 4.2): паритет с DELETE deferred-строки в PgQueue.
-func (q *MemoryQueue) Mark(_ context.Context, job DeferredJob, _, status string) error {
+// reason не используется: в memory-очереди журнала нет, доставку фиксирует
+// MemoryJournal.Record (PgQueue пишет reason в строку журнала сам — один
+// UPDATE со статусом).
+func (q *MemoryQueue) Mark(_ context.Context, job DeferredJob, _, status, _ string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.inflight, jobKey(job.ChatID, job.Event.ID))

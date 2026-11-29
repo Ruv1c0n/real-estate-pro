@@ -95,8 +95,11 @@ type DeferredQueue interface {
 	PopBatch(ctx context.Context, limit int) ([]DeferredJob, error)
 	// Mark фиксирует исход: sent/unknown — доставка завершена,
 	// retry — задание остаётся в очереди, drop — задание снимается
-	// с очереди без отправки (получатель удалён, ТЗ 4.2).
-	Mark(ctx context.Context, job DeferredJob, mode, status string) error
+	// с очереди без отправки (получатель удалён, ТЗ 4.2). reason —
+	// причина финального неуспеха (ТЗ 4.3): PgQueue пишет её одним
+	// UPDATE со статусом (deferred-строка — запись журнала); для
+	// memory-очереди не используется — журнал там фиксирует Record.
+	Mark(ctx context.Context, job DeferredJob, mode, status, reason string) error
 }
 
 // ChatCleaner — очистка отложенных заданий одного чата (ТЗ 4.2: «/stop
@@ -532,7 +535,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	key := journalKey{listingID: job.Event.ID, chatID: job.ChatID}
 	if !d.claim(key) {
 		// Доставляется прямо сейчас другим путём — вернуть в очередь.
-		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry); err != nil {
+		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
 			log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
 		}
 		return
@@ -553,7 +556,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	if sent {
 		// Задание закрывается как sent: в Pg строка уже не deferred
 		// (UPDATE не найдёт её), в memory Mark убирает из очереди.
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusSent); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusSent, ""); merr != nil {
 			log.Printf("mark listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 		}
 		return
@@ -567,7 +570,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// Проверка недоступна — задание остаётся в очереди (retry), повтор
 		// следующим проходом флешера (ТЗ 3.6: отложенные не отбрасываются).
 		log.Printf("user check deferred listing %d chat %d: %v", job.Event.ID, job.ChatID, uerr)
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
 			log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 		}
 		return
@@ -578,7 +581,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// (Mark drop — в Pg DELETE deferred-строки, тот же исход, что у
 		// каскада /stop; ТЗ 4.2).
 		log.Printf("user %d gone: drop deferred listing %d (ТЗ 4.2)", job.ChatID, job.Event.ID)
-		if merr := d.queue.Mark(ctx, job, d.mode, StatusDropped); merr != nil {
+		if merr := d.queue.Mark(ctx, job, d.mode, StatusDropped, ""); merr != nil {
 			log.Printf("mark drop listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 		}
 		return
@@ -591,7 +594,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		ok = false
 	}
 	if !ok {
-		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry); err != nil {
+		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
 			log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
 		}
 		return
@@ -604,7 +607,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// флешера. Точную паузу Retry-After очередь пока не отслеживает.
 		if errors.Is(err, telegram.ErrRateLimited) {
 			logRateLimited(err, job.Event.ID, job.ChatID)
-			if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry); merr != nil {
+			if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
 				log.Printf("mark retry listing %d chat %d: %v", job.Event.ID, job.ChatID, merr)
 			}
 			// Mark(retry) коммитит транзакцию — блокировок на неотмеченные
@@ -619,13 +622,23 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		status = StatusUnknown
 		reason = err.Error()
 	}
-	if err := d.queue.Mark(ctx, job, d.mode, status); err != nil {
+	// Статус и причина фиксируются одним Mark: для Pg-очереди строка задания
+	// — запись журнала, и один UPDATE пишет оба поля атомарно. Раздельные
+	// Mark + Record оставляли окно: Mark сохранил unknown, а упавший после
+	// него Record не дописал reason — задание уже вне очереди, дописать
+	// причину было бы некому (ТЗ 4.3 «постоянные ошибки сохраняются
+	// с причиной»).
+	if err := d.queue.Mark(ctx, job, d.mode, status, reason); err != nil {
 		log.Printf("mark listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
 	}
-	// Журнал: для Pg-очереди строка задания и есть запись журнала,
-	// Record подтверждает её (upsert по той же паре); для memory-очереди
-	// это единственная фиксация доставки.
-	if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode, reason); err != nil {
-		log.Printf("journal record listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
+	// Record нужен только memory-очереди: журнал там отдельный, и это
+	// единственная фиксация доставки. Pg-очереди запись уже не требуется —
+	// payload и event_id появились при Postpone, статус и причина при Mark;
+	// лишний upsert лишь переписал бы те же значения, а при гонке с /stop
+	// мог бы воскресить удалённую строку.
+	if _, isPg := d.queue.(*PgQueue); !isPg {
+		if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode, reason); err != nil {
+			log.Printf("journal record listing %d chat %d: %v", job.Event.ID, job.ChatID, err)
+		}
 	}
 }
