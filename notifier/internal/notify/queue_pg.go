@@ -8,7 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	"log"
 	"sync"
 	"time"
 
@@ -119,7 +119,7 @@ func (q *PgQueue) PopBatch(ctx context.Context, limit int) ([]DeferredJob, error
 			// (Exec в той же tx, пока rows открыты, не выполняется),
 			// разбор остальных строк продолжаем.
 			badIDs = append(badIDs, quarantineRow{id: id, reason: err.Error()})
-			slog.Warn("queue: bad payload quarantined", "queue_row_id", id, "error", err)
+			log.Printf("queue pop payload: bad row quarantined id=%d: %v", id, err)
 			continue
 		}
 		jobs = append(jobs, DeferredJob{ChatID: chatID, Event: e})

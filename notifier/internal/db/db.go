@@ -4,7 +4,7 @@ package db
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -30,7 +30,7 @@ const pingAttempts = 3
 // (nil, nil) возвращается только когда БД не сконфигурирована (ни одной
 // переменной POSTGRES_*): сервис продолжает работать на in-memory хранилище —
 // так живут CI и локальные тесты без Docker. Сконфигурированная, но
-// недоступная БД — ошибка старта (fail-fast, main.go делает fatal()):
+// недоступная БД — ошибка старта (fail-fast, main.go делает log.Fatal):
 // тихий уход в memory-режим маскировал бы проблему окружения весь аптайм.
 // Частичная конфигурация (задана часть POSTGRES_* без user/password) — тоже
 // ошибка: иначе misconfig молча превращается в подключение app/app@127.0.0.1.
@@ -41,7 +41,7 @@ func Connect(ctx context.Context) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	if dsn == "" {
-		slog.Info("db: disabled — running in memory mode")
+		log.Println("DB disabled: running in memory mode")
 		return nil, nil
 	}
 
@@ -90,7 +90,7 @@ func Connect(ctx context.Context) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("db: ping: %w", pingErr)
 	}
 
-	slog.Info("db: connected")
+	log.Println("DB connected")
 	return pool, nil
 }
 

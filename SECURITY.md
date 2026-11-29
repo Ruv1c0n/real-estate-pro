@@ -1,7 +1,5 @@
 # Security Policy
 
-[English](SECURITY.md) | [Русский](SECURITY.ru.md)
-
 ## Reporting a vulnerability
 
 **Do not open a public issue for security reports.**
