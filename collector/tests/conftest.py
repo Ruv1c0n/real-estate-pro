@@ -10,6 +10,29 @@ from pathlib import Path
 import pytest
 
 
+class FakeRedis:
+    """Мини-стаб redis.asyncio.Redis: достаточно exists/set/ping."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.storage: dict[str, str] = {}
+        self.fail = fail
+
+    async def exists(self, key: str) -> int:
+        if self.fail:
+            raise ConnectionError("redis down")
+        return 1 if key in self.storage else 0
+
+    async def set(self, key: str, value: str) -> None:
+        if self.fail:
+            raise ConnectionError("redis down")
+        self.storage[key] = value
+
+    async def ping(self) -> bool:
+        if self.fail:
+            raise ConnectionError("redis down")
+        return True
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
