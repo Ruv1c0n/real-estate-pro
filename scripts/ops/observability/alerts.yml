@@ -1,0 +1,87 @@
+# Правила алертов (карточка 03 prod-10of10). Источник порогов — ТЗ:
+# НФТ-11 (p95 доставки < 5 с), НФТ-10 (p95 GET ≤ 300 мс с кэшем / 500 мс
+# без), ТЗ 3.6 (потолок стрима NOTIFIER_STREAM_LEN_THRESHOLD=10000),
+# ТЗ 4.3 (pending не застаивается), НФТ-7 (outbox-бэклог).
+#
+# КУДА ШЛЮТСЯ АЛЕРТЫ (зафиксировано по карточке 03): доставка наружу не
+# настроена — алерты видны в Prometheus UI (http://127.0.0.1:9092/alerts)
+# и на дашборде Grafana. Доставка (webhook в Telegram) — «when-needed»:
+# добавить alertmanager/webhook-приёмник к этим правилам без изменения
+# выражений.
+groups:
+  - name: notifier-slo
+    rules:
+      - alert: NotifierPendingBacklog
+        expr: notifier_stream_pending_events > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "notifier: события застряли в pending > 5 мин (ТЗ 4.3)"
+          description: "Потребитель не забирает записи стрима. Диагностика: XPENDING listings.new, логи по event_id (карточка 02), /health/ready."
+
+      - alert: NotifierStreamOverflow
+        expr: notifier_stream_length > 10000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "notifier: длина стрима > 10000 (потолок ТЗ 3.6)"
+          description: "Стрим приближается к NOTIFIER_STREAM_LEN_THRESHOLD — записи рискуют обрезаться приcleanup. Смотреть консьюмера и источник событий."
+
+      - alert: NotifierDeadLetter
+        expr: increase(notifier_dead_letter_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "notifier: записи ушли в listings.dead"
+          description: "Битые payload (не распарсились после повторов). Разбор: SELECT * FROM notifier.listings_dead ORDER BY moved_at DESC;"
+
+      - alert: NotifierQuarantinedStuck
+        expr: notifier_quarantined_jobs > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "notifier: карантин не пустеет > 15 мин"
+          description: "Строки failed в notifications_log ждут ручного разбора. Причина в поле reason (ТЗ 4.3)."
+
+      - alert: NotifierProcessErrorRate
+        expr: rate(notifier_event_process_errors_total[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "notifier: >0.1 ошибок обработки/с на протяжении 5 мин"
+          description: "События не обрабатываются и остаются в pending. Смотреть ProcessErrors/логи."
+
+      - alert: NotifierDeliveryP95SLO
+        expr: histogram_quantile(0.95, sum by (le) (rate(notifier_delivery_duration_seconds_bucket[5m]))) > 5
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "notifier: p95 доставки > 5 с — SLO НФТ-11 нарушен"
+          description: "Порог ТЗ НФТ-11 (p95 < 5 с). Замер живо на дашборде docs/dashboards/notifier-slo.json."
+
+  - name: core-api-slo
+    rules:
+      # Метрики core_api_* появятся с core-api-частью карточки 01 (Тимур):
+      # пока их нет, правила не имеют данных и не срабатывают — это ожидаемо.
+      - alert: CoreApiOutboxBacklog
+        expr: core_api_outbox_backlog > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "core-api: outbox-бэклог > 10 мин (НФТ-7)"
+          description: "Публикация событий стоит: Redis недоступен (норма по НФТ-7, но дольше 10 мин — смотреть) или воркер упал."
+
+      - alert: CoreApiListingsP95SLO
+        expr: histogram_quantile(0.95, sum by (le) (rate(core_api_http_request_duration_seconds_bucket{route=~"/api/v1/listings.*"}[5m]))) > 0.3
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "core-api: p95 GET /api/v1/listings > 300 мс — SLO НФТ-10 (с кэшем) нарушен"
+          description: "Порог НФТ-10 для кэш-пути (300 мс; без кэша — 500 мс). Расхождение с НФТ-10-замером → EXPLAIN (docs/query-analysis.md)."

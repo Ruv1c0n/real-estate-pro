@@ -1,0 +1,92 @@
+{
+  "title": "Real Estate Pro — notifier SLO (НФТ-11)",
+  "uid": "realestate-notifier-slo",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Pending события (ТЗ 4.3) — алерт > 0 for 5m",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "notifier_stream_pending_events", "legendFormat": "pending" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Длина стрима listings.new (потолок ТЗ 3.6 = 10000)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "notifier_stream_length", "legendFormat": "XLEN" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Deferred (лимит 30/час) и карантин (failed)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "notifier_deferred_jobs", "legendFormat": "deferred" },
+        { "refId": "B", "expr": "notifier_quarantined_jobs", "legendFormat": "quarantined" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Доставка p95 (SLO НФТ-11 < 5 с) — порог 5 с",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 5 } ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(notifier_delivery_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 (все исходы)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Ошибки обработки события, /с (алерт > 0.1/с for 5m)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "rate(notifier_event_process_errors_total[5m])", "legendFormat": "process errors" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Dead-letter (listings.dead) и Retry-After, /10m",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "increase(notifier_dead_letter_total[10m])", "legendFormat": "dead letter" },
+        { "refId": "B", "expr": "increase(notifier_telegram_retry_after_total[10m])", "legendFormat": "429 Retry-After" }
+      ]
+    }
+  ]
+}
