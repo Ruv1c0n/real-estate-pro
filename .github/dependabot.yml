@@ -53,3 +53,33 @@ updates:
     commit-message:
       prefix: "chore(ci)"
     labels: [dependencies]
+
+  # Python-зависимости (issue #118): ключевой стек (FastAPI/SQLAlchemy/uvicorn)
+  # вне автопиннинга до сих пор. requirements*.txt каждого сервиса + линт-набор
+  # в корне.
+  - package-ecosystem: pip
+    directory: /core-api
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(core-api)"
+    labels: [dependencies]
+
+  - package-ecosystem: pip
+    directory: /collector
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(collector)"
+    labels: [dependencies]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "chore(lint)"
+    labels: [dependencies]

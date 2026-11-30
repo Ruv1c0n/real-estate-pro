@@ -11,8 +11,9 @@ on:
       - requirements-lint.txt
       - scripts/qa/openapi-check.py
   push:
-    branches:
-      - "**"
+    # Только main: PR-прогоны уже триггерятся pull_request (дубль исключён,
+    # issue #118).
+    branches: [main]
     paths:
       - core-api/**
       - collector/**
@@ -32,12 +33,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # python-version = версия образа сервиса (Dockerfile) — один источник
+        # истины (issue #118): core-api — python:3.15-slim, collector — 3.12.
         service: [core-api, collector]
+        python-version: ["3.15", "3.12"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "${{ matrix.python-version }}"
       - run: python -m pip install -r requirements-lint.txt
       - name: ruff check (линтер)
         run: ruff check ${{ matrix.service }}
@@ -49,7 +53,7 @@ jobs:
     # Тесты миграций и хранилища core-api используют PostgreSQL из этого задания.
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env:
           POSTGRES_USER: app
           POSTGRES_PASSWORD: app
@@ -62,7 +66,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
       redis:
-        image: redis:7
+        image: redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
         ports:
           - 6379:6379
         options: >-
@@ -73,12 +77,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # python-version = версия образа сервиса (Dockerfile) — один источник
+        # истины (issue #118): core-api — python:3.15-slim, collector — 3.12.
         service: [core-api, collector]
+        python-version: ["3.15", "3.12"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "${{ matrix.python-version }}"
       # Используем зависимости разработки, если файл существует.
       # Для сервисов без тестов пропускаем запуск pytest.
       - name: pytest (если есть тесты)
@@ -117,7 +124,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "${{ matrix.python-version }}"
       - run: python -m pip install -r core-api/requirements.txt
       - name: Поднять core-api и сверить схему
         env:

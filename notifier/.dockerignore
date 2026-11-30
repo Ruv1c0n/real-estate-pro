@@ -1,0 +1,9 @@
+# notifier: контекст сборки минимальный (issue #118) — main_test.go и
+# тесты не должны попадать в образ.
+tests/
+**/*_test.go
+.env
+.env.*
+*.md
+.git
+.venv

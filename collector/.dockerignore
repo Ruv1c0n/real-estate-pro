@@ -1,0 +1,9 @@
+# collector: контекст сборки минимальный (issue #118).
+tests/
+**/*_test.py
+.env
+.env.*
+*.md
+.git
+.venv
+__pycache__/
