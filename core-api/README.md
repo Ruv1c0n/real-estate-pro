@@ -35,7 +35,8 @@ OpenAPI автоматически: `http://localhost:8000/docs`.
 | `DATABASE_URL` | DSN целиком (`postgresql+asyncpg://...`); имеет приоритет над `POSTGRES_*` |
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB` | Адрес по частям; значения %-экранируются |
 | `REDIS_URL` | Адрес Redis (дефолт `redis://localhost:6379/0`) |
-| `LOG_LEVEL` | `DEBUG`…`CRITICAL`, дефолт `INFO` |
+| `CORE_API_LOG_LEVEL` | Уровень логирования от `DEBUG` до `CRITICAL`. По умолчанию `INFO`. |
+| `CORE_API_CACHE_TTL_SECONDS` | Срок хранения страницы выдачи `GET /api/v1/listings` в Redis, в секундах. По умолчанию `600`. |
 
 ## Запуск
 
