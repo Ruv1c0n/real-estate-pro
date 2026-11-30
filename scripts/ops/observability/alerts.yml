@@ -9,6 +9,39 @@
 # добавить alertmanager/webhook-приёмник к этим правилам без изменения
 # выражений.
 groups:
+  - name: targets
+    rules:
+      # Сервис недоступен для скрейпа (упал/не отвечает): pending-алерт при
+      # живом консьюмере недостижим — XAUTOCLAIM восстанавливает чужой
+      # idle-pending раньше 5 минут (consumer.go, issue #53) — поэтому
+      # «мёртвый сервис» ловится по up, а не по pending.
+      - alert: NotifierTargetDown
+        expr: 'up{job="notifier"} == 0'
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "notifier недоступен для Prometheus > 2 мин"
+          description: "Сервис упал или не отвечает: без живого консьюмера события копятся в стриме (НФТ-7 держит их, но доставка стоит)."
+
+      - alert: CoreApiTargetDown
+        expr: 'up{job="core-api"} == 0'
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "core-api недоступен для Prometheus > 2 мин"
+          description: "API не отвечает: collector и notifier не получают данные/справочники."
+
+      - alert: CollectorTargetDown
+        expr: 'up{job="collector"} == 0'
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "collector недоступен для Prometheus > 5 мин"
+          description: "UI/инжест-путь недоступен; восстановить из /health."
+
   - name: notifier-slo
     rules:
       - alert: NotifierPendingBacklog
