@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"notifier/internal/logmask"
 	"notifier/internal/model"
 	"notifier/internal/store"
 	"notifier/internal/telegram"
@@ -385,7 +386,7 @@ func (d *Dispatcher) deliverRecipient(ctx context.Context, chatID int64, e model
 		// не нужна. Задание в очередь отложенных НЕ возвращается — в db-режиме
 		// каскад /stop уже снял бы его, здесь закрывается то же окно гонки.
 		// Русский смысл стаба: «пользователь удалён — задание не возвращается».
-		slog.Warn("dispatch: user gone, skip", "event_id", e.EventID, "chat_id", chatID, "listing_id", e.ID)
+		slog.Warn("dispatch: user gone, skip", "event_id", e.EventID, "chat_id", logmask.ChatID(chatID), "listing_id", e.ID)
 		return nil
 	}
 	ok, err := d.limiter.Allow(rctx, chatID, d.mode)
@@ -401,7 +402,7 @@ func (d *Dispatcher) deliverRecipient(ctx context.Context, chatID int64, e model
 	if err := d.postpone(rctx, chatID, e); err != nil {
 		return fmt.Errorf("postpone listing %d chat %d: %w", e.ID, chatID, err)
 	}
-	slog.Info("dispatch: hourly limit reached, deferred", "event_id", e.EventID, "listing_id", e.ID, "chat_id", chatID)
+	slog.Info("dispatch: hourly limit reached, deferred", "event_id", e.EventID, "listing_id", e.ID, "chat_id", logmask.ChatID(chatID))
 	return nil
 }
 
@@ -426,10 +427,10 @@ func (d *Dispatcher) postpone(ctx context.Context, chatID int64, e model.Event) 
 func logRateLimited(err error, eventID string, listingID, chatID int64) {
 	var rle *telegram.RateLimitError
 	if errors.As(err, &rle) {
-		slog.Warn("dispatch: rate limited 429", "event_id", eventID, "retry_after", rle.RetryAfter.String(), "listing_id", listingID, "chat_id", chatID)
+		slog.Warn("dispatch: rate limited 429", "event_id", eventID, "retry_after", rle.RetryAfter.String(), "listing_id", listingID, "chat_id", logmask.ChatID(chatID))
 		return
 	}
-	slog.Warn("dispatch: rate limited 429", "event_id", eventID, "listing_id", listingID, "chat_id", chatID)
+	slog.Warn("dispatch: rate limited 429", "event_id", eventID, "listing_id", listingID, "chat_id", logmask.ChatID(chatID))
 }
 
 // flushRateLimitPause — потолок паузы между 429-повторами во Flush: больше
@@ -483,7 +484,7 @@ func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) e
 		// повторной отправке.
 		// Русский смысл стаба: «ошибка отправки — статус unknown» (см.
 		// комментарий ниже: автоматический повтор не выполняется).
-		slog.Error("dispatch: send failed", "event_id", e.EventID, "listing_id", e.ID, "chat_id", chatID, "error", err)
+		slog.Error("dispatch: send failed", "event_id", e.EventID, "listing_id", e.ID, "chat_id", logmask.ChatID(chatID), "error", err)
 		status = StatusUnknown
 		reason = err.Error()
 	}
@@ -492,7 +493,7 @@ func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) e
 		// собирается сквозной путь события (consumer → dispatch → flush)
 		// по event_id — корреляция телеметрии (карточка 02); остальные
 		// записи шага — только ошибки.
-		slog.Info("dispatch: sent", "chat_id", chatID, "listing_id", e.ID, "event_id", e.EventID)
+		slog.Info("dispatch: sent", "chat_id", logmask.ChatID(chatID), "listing_id", e.ID, "event_id", e.EventID)
 	}
 	if err := d.journal.Record(ctx, chatID, e.ID, e.EventID, e, status, d.mode, reason); err != nil {
 		// Решение по issue #53 (ФТ-3.5, ТЗ 4.3, contracts.md §2): ошибка
@@ -504,7 +505,7 @@ func (d *Dispatcher) deliver(ctx context.Context, chatID int64, e model.Event) e
 		// и автоповтору не подлежит (contracts.md §2); повтор возможен только
 		// при явной повторной публикации события.
 		// Русский смысл стаба: «запись журнала не удалась после отправки».
-		slog.Error("dispatch: journal record failed after send", "event_id", e.EventID, "listing_id", e.ID, "chat_id", chatID, "error", err)
+		slog.Error("dispatch: journal record failed after send", "event_id", e.EventID, "listing_id", e.ID, "chat_id", logmask.ChatID(chatID), "error", err)
 	}
 	return nil
 }
@@ -547,7 +548,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	if !d.claim(key) {
 		// Доставляется прямо сейчас другим путём — вернуть в очередь.
 		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
-			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", err)
 		}
 		return
 	}
@@ -564,13 +565,13 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	if serr != nil {
 		// Русский смысл стаба: «отправляем без дедупа» (см. комментарий выше
 		// — повтор гасится дедупом журнала при Record).
-		slog.Warn("flush: journal check failed, sending without dedup", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", serr)
+		slog.Warn("flush: journal check failed, sending without dedup", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", serr)
 	}
 	if sent {
 		// Задание закрывается как sent: в Pg строка уже не deferred
 		// (UPDATE не найдёт её), в memory Mark убирает из очереди.
 		if merr := d.queue.Mark(ctx, job, d.mode, StatusSent, ""); merr != nil {
-			slog.Warn("flush: mark failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
+			slog.Warn("flush: mark failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", merr)
 		}
 		return
 	}
@@ -584,9 +585,9 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// следующим проходом флешера (ТЗ 3.6: отложенные не отбрасываются).
 		// Русский смысл стаба: «повтор следующим проходом флешера» (ТЗ 3.6:
 		// отложенные не отбрасываются — задание остаётся в очереди).
-		slog.Warn("flush: user check failed, retry next pass", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", uerr)
+		slog.Warn("flush: user check failed, retry next pass", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", uerr)
 		if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
-			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
+			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", merr)
 		}
 		return
 	}
@@ -597,9 +598,9 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// каскада /stop; ТЗ 4.2).
 		// Русский смысл стаба: «пользователь удалён, отложенное задание
 		// снимается без отправки» (ТЗ 4.2 — см. комментарий выше).
-		slog.Info("flush: user gone, drop deferred", "event_id", job.Event.EventID, "chat_id", job.ChatID, "listing_id", job.Event.ID)
+		slog.Info("flush: user gone, drop deferred", "event_id", job.Event.EventID, "chat_id", logmask.ChatID(job.ChatID), "listing_id", job.Event.ID)
 		if merr := d.queue.Mark(ctx, job, d.mode, StatusDropped, ""); merr != nil {
-			slog.Warn("flush: mark drop failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
+			slog.Warn("flush: mark drop failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", merr)
 		}
 		return
 	}
@@ -608,12 +609,12 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	if err != nil {
 		// Окно не подтверждено — задание остаётся в очереди.
 		// Русский смысл стаба: «задание остаётся в очереди» (ТЗ 3.6).
-		slog.Warn("flush: limiter check failed, job stays queued", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+		slog.Warn("flush: limiter check failed, job stays queued", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", err)
 		ok = false
 	}
 	if !ok {
 		if err := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); err != nil {
-			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+			slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", err)
 		}
 		return
 	}
@@ -626,7 +627,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		if errors.Is(err, telegram.ErrRateLimited) {
 			logRateLimited(err, job.Event.EventID, job.Event.ID, job.ChatID)
 			if merr := d.queue.Mark(ctx, job, d.mode, StatusRetry, ""); merr != nil {
-				slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", merr)
+				slog.Warn("flush: mark retry failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", merr)
 			}
 			// Mark(retry) коммитит транзакцию — блокировок на неотмеченные
 			// задания батча больше нет, пауза безопасна. Без неё пачка
@@ -638,14 +639,14 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 		// contracts.md §2: ошибка отправки — статус unknown, без повтора.
 		// Русский смысл стаба: «ошибка отправки — статус unknown» (contracts.md §2,
 		// без повтора — см. комментарий выше).
-		slog.Error("flush: send failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+		slog.Error("flush: send failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", err)
 		status = StatusUnknown
 		reason = err.Error()
 	}
 	if status == StatusSent {
 		// Успешная доставка отложенного задания: единственный INFO-лог шага —
 		// корреляция по event_id со сквозным путём события (карточка 02).
-		slog.Info("flush: sent", "chat_id", job.ChatID, "listing_id", job.Event.ID, "event_id", job.Event.EventID)
+		slog.Info("flush: sent", "chat_id", logmask.ChatID(job.ChatID), "listing_id", job.Event.ID, "event_id", job.Event.EventID)
 	}
 	// Статус и причина фиксируются одним Mark: для Pg-очереди строка задания
 	// — запись журнала, и один UPDATE пишет оба поля атомарно. Раздельные
@@ -654,7 +655,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	// причину было бы некому (ТЗ 4.3 «постоянные ошибки сохраняются
 	// с причиной»).
 	if err := d.queue.Mark(ctx, job, d.mode, status, reason); err != nil {
-		slog.Warn("flush: mark failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+		slog.Warn("flush: mark failed", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", err)
 	}
 	// Record нужен только memory-очереди: журнал там отдельный, и это
 	// единственная фиксация доставки. Pg-очереди запись уже не требуется —
@@ -664,7 +665,7 @@ func (d *Dispatcher) flushJob(ctx context.Context, job DeferredJob) {
 	if _, isPg := d.queue.(*PgQueue); !isPg {
 		if err := d.journal.Record(ctx, job.ChatID, job.Event.ID, job.Event.EventID, job.Event, status, d.mode, reason); err != nil {
 			// Русский смысл стаба: «запись журнала не удалась после отправки».
-			slog.Error("flush: journal record failed after send", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", job.ChatID, "error", err)
+			slog.Error("flush: journal record failed after send", "event_id", job.Event.EventID, "listing_id", job.Event.ID, "chat_id", logmask.ChatID(job.ChatID), "error", err)
 		}
 	}
 }
