@@ -138,3 +138,4 @@ SELECT has_database_privilege('notifier', current_database(), 'CREATE'); -- fals
 - `price_usd`/`rooms`/`area_m2`/`price` защищены CHECK'ами (`> 0`, `rooms >= 0`,
   `area NULL OR > 0`) — БД не примет невалидные значения даже мимо Pydantic.
 - Пароли в миграциях не появляются в принципе: секреты только в `.env`.
+- Ручные INSERT и TRUNCATE обходят Core API и не создают событие cache_invalidate. После завершения изменений выполни redis-cli INCR cache:version на Redis, который обслуживает кэш Core API, либо дождись истечения TTL.

@@ -300,7 +300,8 @@ async def main() -> None:
         "SELECT (SELECT count(*) FROM core.listings) AS listings,"
         " (SELECT count(*) FROM core.listing_duplicates) AS dups,"
         " (SELECT count(*) FROM core.outbox_events) AS outbox,"
-        " (SELECT count(*) FROM core.outbox_events WHERE published_at IS NULL) AS pending"
+        " (SELECT count(*) FROM core.outbox_events"
+        " WHERE kind = 'listing_new' AND published_at IS NULL) AS pending"
     )
     print(
         f"listings={stats['listings']} dups={stats['dups']}"
