@@ -26,13 +26,14 @@ class RedisDedup:
 
     @staticmethod
     def _key(source: str, external_id: str) -> str:
-        digest = hashlib.sha256(f"{source}|{external_id}".encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(f"{source}|{external_id}".encode()).hexdigest()
         return f"{_KEY_PREFIX}{digest}"
 
     async def processed(self, source: str, external_id: str) -> bool:
         try:
             exists = await self._redis.exists(self._key(source, external_id))
         except Exception as exc:  # любая ошибка Redis = деградация, не падение
+            logger.debug("Redis dedup check failed", exc_info=True)
             self._log_state(down=True, exc=exc)
             return False
         self._log_state(down=False)
@@ -42,6 +43,7 @@ class RedisDedup:
         try:
             await self._redis.set(self._key(source, external_id), "1")
         except Exception as exc:  # см. processed()
+            logger.debug("Redis dedup mark failed", exc_info=True)
             self._log_state(down=True, exc=exc)
 
     def _log_state(self, down: bool, exc: Exception | None = None) -> None:

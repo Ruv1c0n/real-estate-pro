@@ -1,9 +1,8 @@
 """Redis-дедуп (ФТ-1.5, НФТ-7): пометка после доставки, деградация без Redis."""
 
 import pytest
-from conftest import FakeRedis
-
 from app.dedup import RedisDedup
+from conftest import FakeRedis
 
 
 @pytest.mark.anyio

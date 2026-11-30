@@ -64,6 +64,7 @@ def strip_html(text: str | None) -> str | None:
             extractor.feed(stripped)
             cleaned = extractor.text()
         except Exception:  # битый HTML не повод терять запись
+            logger.debug("HTML cleanup fallback used", exc_info=True)
             cleaned = " ".join(re.sub(r"<[^>]+>", " ", stripped).split())
     else:
         cleaned = " ".join(stripped.split())

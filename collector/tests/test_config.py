@@ -43,6 +43,10 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.retry_backoff_sec == 0.25
     assert cfg.admin_enabled is False
     assert cfg.log_level == "INFO"
+    assert cfg.mock_dump_path == "data/mock_dump.json"
+    assert cfg.source_api_url is None
+    assert cfg.source_api_token is None
+    assert cfg.core_api_max_retries == 5
 
 
 def test_settings_env_overrides_and_normalization(
@@ -56,6 +60,9 @@ def test_settings_env_overrides_and_normalization(
     monkeypatch.setenv("COLLECTOR_RATE_LIMIT_RPS", "4.5")
     monkeypatch.setenv("COLLECTOR_RATE_LIMIT_BURST", "3")
     monkeypatch.setenv("COLLECTOR_HTTP_MAX_RETRIES", "4")
+    monkeypatch.setenv("CORE_API_MAX_RETRIES", "2")
+    monkeypatch.setenv("SOURCE_API_URL", "http://mock-avito:8002/")
+    monkeypatch.setenv("SOURCE_API_TOKEN", "source-token")
     monkeypatch.setenv("COLLECTOR_LOG_LEVEL", "warning")
     monkeypatch.setenv("ADMIN_KEY", "secret-token")
 
@@ -68,6 +75,9 @@ def test_settings_env_overrides_and_normalization(
     assert cfg.rate_limit_rps == 4.5
     assert cfg.rate_limit_burst == 3
     assert cfg.http_max_retries == 4
+    assert cfg.core_api_max_retries == 2
+    assert cfg.source_api_url == "http://mock-avito:8002"
+    assert cfg.source_api_token == "source-token"
     assert cfg.log_level == "WARNING"
     assert cfg.admin_enabled is True
     assert cfg.verify_admin_key("secret-token") is True

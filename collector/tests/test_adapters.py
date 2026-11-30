@@ -5,11 +5,10 @@ import random
 
 import httpx
 import pytest
-from conftest import make_raw
-
 from app.adapters.avito import AvitoApiAdapter
 from app.adapters.base import AdapterError, SourceConfigError
 from app.adapters.mock import MockAdapter
+from conftest import make_raw
 
 
 def write(tmp_path, records) -> object:

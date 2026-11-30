@@ -90,7 +90,7 @@ class DictsService:
             sources = await self._fetch_codes("/api/v1/sources")
             currencies = await self._fetch_currencies()
             cities = await self._fetch_cities(countries)
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             logger.warning("Справочники Core API недоступны: %s", exc)
             return None
         return DictsSnapshot(countries, cities, currencies, sources)
@@ -100,7 +100,7 @@ class DictsService:
         response.raise_for_status()
         items = response.json()
         if not isinstance(items, list):
-            raise ValueError(f"{path}: ожидался массив")
+            raise TypeError(f"{path}: ожидался массив")
         return [str(item["code"]) for item in items]
 
     async def _fetch_currencies(self) -> dict[str, Decimal]:
@@ -108,7 +108,7 @@ class DictsService:
         response.raise_for_status()
         items = response.json()
         if not isinstance(items, list):
-            raise ValueError("/api/v1/currencies: ожидался массив")
+            raise TypeError("/api/v1/currencies: ожидался массив")
         rates: dict[str, Decimal] = {}
         for item in items:
             rates[str(item["code"])] = Decimal(str(item["rate_to_usd"]))
@@ -123,6 +123,6 @@ class DictsService:
             response.raise_for_status()
             items = response.json()
             if not isinstance(items, list):
-                raise ValueError(f"/api/v1/cities?country={country}: ожидался массив")
+                raise TypeError(f"/api/v1/cities?country={country}: ожидался массив")
             cities.extend(items)
         return cities

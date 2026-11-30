@@ -3,7 +3,6 @@
 from decimal import Decimal
 
 import pytest
-
 from app.dicts import DictsSnapshot
 from app.normalize import NormalizeError, normalize, strip_html
 from app.schemas import RawListing

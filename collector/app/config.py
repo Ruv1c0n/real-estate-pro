@@ -96,6 +96,28 @@ class Settings(BaseSettings):
         le=600.0,
         alias="MOCK_STREAM_MAX_SEC",
     )
+    # Дамп RawListing для MockAdapter (ФТ-1.8); путь относительно CWD.
+    mock_dump_path: str = Field(
+        default="data/mock_dump.json",
+        alias="MOCK_DUMP_PATH",
+    )
+
+    # Реквизиты внешнего источника при MOCK_MODE=false (НФТ-1, ФТ-1.2):
+    # схема ответа — в docstring AvitoApiAdapter (совместима с mock-avito).
+    source_api_url: str | None = Field(default=None, alias="SOURCE_API_URL")
+    source_api_token: str | None = Field(
+        default=None,
+        alias="SOURCE_API_TOKEN",
+        repr=False,
+    )
+
+    # Повторы доставки после начальной попытки (ФТ-1.6): до пяти.
+    core_api_max_retries: int = Field(
+        default=5,
+        ge=0,
+        le=10,
+        alias="CORE_API_MAX_RETRIES",
+    )
 
     admin_key: str = Field(
         default="",
@@ -107,9 +129,11 @@ class Settings(BaseSettings):
         alias="COLLECTOR_LOG_LEVEL",
     )
 
-    @field_validator("core_api_url", "mock_source_url", mode="before")
+    @field_validator("core_api_url", "mock_source_url", "source_api_url", mode="before")
     @classmethod
-    def _validate_http_url(cls, value: object) -> str:
+    def _validate_http_url(cls, value: object) -> object:
+        if value is None:
+            return None
         raw = str(value).strip()
         if not raw.startswith(("http://", "https://")):
             raise ValueError("URL должен начинаться с http:// или https://")
