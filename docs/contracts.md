@@ -189,9 +189,11 @@ Stream: **`listings.new`**. Поле Redis-записи **`data`** содерж�
 
 Страницы списка хранятся в Redis под ключами `cache:listings:v{version}:{digest}`. Версия берётся из `cache:version`.
 
-Задание `cache_invalidate` имеет `payload = {}` и `listing_id = NULL`. Воркер Core API выполняет для него `INCR cache:version` без публикации в Redis Streams.
+При создании объявления Core API в той же транзакции сохраняет два события outbox. listing_new публикуется в Redis Stream listings.new. У cache_invalidate пустой payload ({}) и listing_id = NULL. Это событие обрабатывает воркер Core API внутри сервиса.
 
-Для подсчёта событий, ожидающих публикации в `listings.new`, фильтруйте `core.outbox_events` по `kind = 'listing_new' AND published_at IS NULL`.
+Воркер выполняет один INCR cache:version для накопившегося пакета и отмечает обработанные строки. Минимальный интервал между успешными инвалидациями одного воркера — 1 с. До обработки ожидающего пакета GET /api/v1/listings читает данные из PostgreSQL. При нормальной работе версия обновляется на ближайшем проходе воркера с учётом этого интервала. При сбое Redis пакет остаётся в outbox для повтора.
+
+Для метрик задержки публикации учитываются только строки с kind = 'listing_new' AND published_at IS NULL.
 
 `RawListing` — общий внутренний формат Collector. Адаптер преобразует в него ответ API, mock читает его из дампа; структура внешнего API и RawListing описываются отдельно при реализации адаптера. Синтетический дамп: ≥500 объектов, ≥5 стран, ≥10 городов.
 

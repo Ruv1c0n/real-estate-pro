@@ -157,3 +157,16 @@ def test_environment_overrides_dotenv(monkeypatch, tmp_path):
     assert settings.database_url == database_url
     assert settings.log_level == "DEBUG"
     assert settings.redis_url == "redis://localhost:6380/2"
+
+
+def test_zero_cache_ttl_is_rejected(monkeypatch):
+    monkeypatch.setenv("CORE_API_CACHE_TTL_SECONDS", "0")
+
+    with pytest.raises(ValidationError) as exc:
+        Settings()
+
+    assert any(
+        error["type"] == "greater_than"
+        and error["loc"][0] in {"cache_ttl_seconds", "CORE_API_CACHE_TTL_SECONDS"}
+        for error in exc.value.errors()
+    )
