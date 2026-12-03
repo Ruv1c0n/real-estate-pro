@@ -16,15 +16,15 @@ for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
 
 REQUIRED = {
-    "/health",
-    "/health/live",
-    "/health/ready",
-    "/api/v1/listings",
-    "/api/v1/listings/{listing_id}",
-    "/api/v1/countries",
-    "/api/v1/cities",
-    "/api/v1/sources",
-    "/api/v1/currencies",
+    "/health": {"get"},
+    "/health/live": {"get"},
+    "/health/ready": {"get"},
+    "/api/v1/listings": {"get", "post"},
+    "/api/v1/listings/{listing_id}": {"get"},
+    "/api/v1/countries": {"get"},
+    "/api/v1/cities": {"get"},
+    "/api/v1/sources": {"get"},
+    "/api/v1/currencies": {"get"},
 }
 # /openapi.json и /docs — документы схемы, в paths не перечислены.
 
@@ -38,12 +38,19 @@ def main() -> int:
     if not isinstance(data, dict):
         print("FAIL: на вход пришёл не-объект JSON (нужна OpenAPI-схема)")
         return 1
-    paths = set(data.get("paths", {}))
-    missing = REQUIRED - paths
+    paths = data.get("paths", {})
+    missing = []
+    for path, methods in REQUIRED.items():
+        actual = paths.get(path)
+        if not isinstance(actual, dict):
+            missing.extend(f"{m.upper()} {path}" for m in sorted(methods))
+            continue
+        for method in sorted(methods - set(actual)):
+            missing.append(f"{method.upper()} {path}")
     if missing:
-        print("FAIL: из OpenAPI исчезли обязательные пути:", ", ".join(sorted(missing)))
+        print("FAIL: из OpenAPI исчезли обязательные операции:", ", ".join(missing))
         return 1
-    print(f"OK: обязательные пути на месте ({len(paths)} путей в схеме)")
+    print(f"OK: обязательные операции на месте ({len(paths)} путей в схеме)")
     return 0
 
 

@@ -72,4 +72,4 @@ NOTIFIER_TEST_REDIS_ADDR='127.0.0.1:6379' go test -race -count=1 -p 1 ./...
 
 ## Статус
 
-По коду ТЗ — 100%. Этап 2 и надёжностная волна в main (условный XACK, Pg-тесты в CI, UserExists, available_at-синк, очистка stream и env-параметры — см. раздел «Target configuration» корневого README). Открытые follow-ups — issues #109/#110/#136/#144 (TestMain Pg-тестов, город-омонимы справочников, reason в журнале, раннер схемы под per-service роли).
+По коду ТЗ — 100%. Этап 2 и надёжностная волна в main (условный XACK, Pg-тесты в CI, UserExists, available_at-синк, очистка stream и env-параметры — см. раздел «Target configuration» корневого README). Follow-up issues #109/#110/#136/#144 (TestMain Pg-тестов, город-омонимы справочников, reason в журнале, раннер схемы под per-service роли) закрыты — открытых хвостов нет.

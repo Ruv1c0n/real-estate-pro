@@ -42,21 +42,25 @@ FILTERS="deal_type=rent&city=Minsk&country=BY" bash scripts/bench/coreapi-p95.sh
 инвалидацией кэша. Оператор делает так:
 
 1. Замерить тёплый прогон скриптом (см. выше) — это p95 «с кэшем».
-2. Выбить кэш одним из способов:
-   - рестарт redis: `docker compose restart redis`;
-   - либо точечная чистка ключей (если известен префикс кэша listings):
-     `docker compose exec redis redis-cli --scan --pattern '<префикс>*' | xargs docker compose exec redis redis-cli DEL`.
-3. Сразу (до прогрева) выполнить тот же скрипт, но с `WARMUP=1` — первый
-   запрос будет холодным; либо собрать латентности вручную:
+2. Холодный прогон: ключ кэша выдачи (`cache:listings:*`) нужно удалять
+   **перед каждым измеряемым запросом** — иначе первый ответ снова заполнит
+   кэш и остальные 99 замеров будут тёплыми. Рестарт Redis для этого не
+   подходит: в Compose включён AOF, ключи переживают рестарт. Запускать с
+   `WARMUP=1` тоже бессмысленно — прогревочный запрос уже заполнит кэш.
+   Собираем латентности вручную, удаляя ключи перед каждым запросом:
 
    ```bash
    for i in $(seq 1 100); do
+     docker compose exec redis redis-cli --scan --pattern 'cache:listings:*' \
+       | xargs -r docker compose exec redis redis-cli DEL >/dev/null
      curl -o /dev/null -s -w '%{time_total}\n' \
        "http://localhost:8000/api/v1/listings?deal_type=rent&city=Minsk&country=BY"
    done | sort -n | awk '{v[NR]=$1} END {printf "p95: %.1f мс\n", v[int(0.95*NR+0.999)]*1000}'
    ```
 
-4. Сверить с порогом НФТ-10: p95 без кэша **< 500 мс**.
+   Время считается только по HTTP-запросам (`curl -w %{time_total}`): удаление
+   ключей идёт между замерами и в результат не входит.
+3. Сверить с порогом НФТ-10: p95 без кэша **< 500 мс**.
 
 ### Что фиксировать в отчёте (по ТЗ)
 

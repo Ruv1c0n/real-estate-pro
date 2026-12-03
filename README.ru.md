@@ -85,7 +85,7 @@ ADMIN_KEY=ключ_для_debug_event
 
 После запуска каркаса:
 
-- `http://localhost:8000` — core-api: отданы `/health`, `/health/live` и `/health/ready`, а также API объявлений (POST/GET с фильтрами, pg-стор, публикация outbox) и справочники; кэш списков — в PR #138.
+- `http://localhost:8000` — core-api: отданы `/health`, `/health/live` и `/health/ready`, а также API объявлений (POST/GET с фильтрами, pg-стор, публикация outbox), справочники и Redis-кэш списков.
 - `http://localhost:8001` — заглушка collector: HTTP-сервер запущен, полноценного приложения пока нет.
 - `http://localhost:8080/health` — проверка notifier: доступность Redis и справочников Core API, режим доставки (telegram/log).
 - `http://localhost:8080/health/ready` — проверка готовности: 200, только когда доступны Redis, справочники Core API и — в db-режиме — PostgreSQL; иначе 503 с тем же JSON-телом.
