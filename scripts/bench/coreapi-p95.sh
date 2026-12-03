@@ -68,24 +68,24 @@ for ((i = 1; i <= WARMUP; i++)); do
 done
 
 # --- 4. N последовательных замеров (один клиент, по ТЗ) ---
+# Каждый замер обязан быть успешным: иначе серия молча станет «выполняется» на
+# ответах 5xx. При ошибке curl или HTTP-статусе не 200 серия прерывается.
 latencies=()
 for ((i = 1; i <= N; i++)); do
-  t="$(curl -o /dev/null -s -w '%{time_total}' --max-time 30 "$LISTINGS_URL" || true)"
-  if [[ -z "$t" ]]; then
-    echo "ПРЕДУПРЕЖДЕНИЕ: замер ${i} не удался (curl не вернул time_total) — пропущен." >&2
-    continue
+  if ! out="$(curl -o /dev/null -s -w '%{time_total} %{http_code}' --max-time 30 "$LISTINGS_URL")"; then
+    echo "ОШИБКА: замер ${i} не выполнен (curl завершился с ошибкой) — серия прервана." >&2
+    exit 2
+  fi
+  t="${out%% *}"
+  code="${out##* }"
+  if [[ "$code" != "200" ]]; then
+    echo "ОШИБКА: замер ${i} вернул HTTP ${code} (ожидали 200) — серия прервана." >&2
+    exit 2
   fi
   # секунды -> миллисекунды, один знак после запятой
   latencies+=("$(awk -v s="$t" 'BEGIN { printf "%.1f", s * 1000 }')")
 done
 count="${#latencies[@]}"
-if [[ "$count" -eq 0 ]]; then
-  echo "ОШИБКА: ни один замер не удался — p95 посчитать нельзя." >&2
-  exit 2
-fi
-if [[ "$count" -lt "$N" ]]; then
-  echo "ПРЕДУПРЕЖДЕНИЕ: успешных замеров ${count} из ${N} — перцентили по ним." >&2
-fi
 if [[ "$N" -lt 100 ]]; then
   echo "ПРЕДУПРЕЖДЕНИЕ: по ТЗ НФТ-10 нужно 100 запросов после прогрева, задано N=${N}." >&2
 fi

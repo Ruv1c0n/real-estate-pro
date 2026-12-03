@@ -13,7 +13,8 @@ Python/FastAPI-сервис: объявления, поиск, справочн�
 | `config.py` | `DATABASE_URL` (приоритет) или `POSTGRES_*` части с %-экранированием (quote); `REDIS_URL`; `CORE_API_LOG_LEVEL` |
 | `error_handlers.py` | Ошибки API в формате `{error, message}`, включая 422 (НФТ-12) |
 | `listing_filters.py` | Валидация фильтров `GET /api/v1/listings` (deal_type, страна/город, цена, комнаты, площадь, source, sort, page/size); подключён к GET (PR #90) |
-| `listings.py`, `postgres_listing_store.py`, `in_memory_listing_store.py` | `POST /api/v1/listings` — 201 `{id, created:true}` / 200 `{id, created:false}`, дедуп по `(source, external_id)` (ФТ-2.1, PR #89); `GET /api/v1/listings` + `GET /api/v1/listings/{id}` — поиск/сортировка/пагинация (ФТ-2.2/2.3, PR #90); pg-стор схемы `core` (PR #95), in-memory fallback |
+| `listings.py`, `postgres_listing_store.py`, `listing_store.py` | `POST /api/v1/listings` — 201 `{id, created:true}` / 200 `{id, created:false}`, дедуп по `(source, external_id)` (ФТ-2.1, PR #89); `GET /api/v1/listings` + `GET /api/v1/listings/{id}` — поиск/сортировка/пагинация (ФТ-2.2/2.3, PR #90); штатный запуск — только pg-стор схемы `core` (PR #95), in-memory стор — только для тестов |
+| `listing_cache.py` | Redis-кэш выдачи `GET /api/v1/listings`: TTL 600 с (`CORE_API_CACHE_TTL_SECONDS`), ключ с учётом параметров и `cache:version`, инвалидация через outbox (PR #138; доработки — PR #174, issue #142) |
 | `reference_data.py` | Справочники `GET /api/v1/countries`, `/cities`, `/sources`, `/currencies` (ФТ-2.4, PR #129) — notifier ждёт их через readiness |
 | `outbox.py`, `listing_events.py` | Transactional outbox: объявление + задание одной транзакцией, фоновая публикация `XADD listings.new` (ФТ-2.5, PR #95; контракт — contracts.md §2) |
 | `listing_body_limit.py` | Лимит размера тела POST (128 КБ), отказ в формате `{error, message}` |
@@ -24,7 +25,7 @@ OpenAPI автоматически: `http://localhost:8000/docs`.
 
 ## Планируется
 
-- Кэш списков: TTL 600 с, ключ с учётом параметров и `cache:version`, инвалидация через outbox (PR #138; follow-ups — issues #142/#143).
+- Кэш списков: горячий путь, лимиты ключей, контракт `cache_invalidate` (issue #143).
 - Надёжность pg-стора: CAST к типам колонок, ретраи 40001/40P01, upsert mode/event_id (issue #106).
 - Интеграционный тест справочниковой валидации на реальном сторе (issue #108).
 

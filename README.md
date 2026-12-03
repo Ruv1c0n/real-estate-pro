@@ -85,7 +85,7 @@ Without a token, notifier writes matches to stdout. In the current Compose, `MOC
 
 Once the skeleton is up:
 
-- `http://localhost:8000` — core-api: `/health`, `/health/live` and `/health/ready` are served, as well as the listings API (POST/GET with filters, PostgreSQL-backed store, outbox publisher) and reference data; the Redis listing cache is pending (PR #138).
+- `http://localhost:8000` — core-api: `/health`, `/health/live` and `/health/ready` are served, as well as the listings API (POST/GET with filters, PostgreSQL-backed store, outbox publisher), reference data and the Redis listing cache.
 - `http://localhost:8001` — collector placeholder: an HTTP server is running; the real application is not implemented yet.
 - `http://localhost:8080/health` — notifier health check: Redis and Core API reference data availability, delivery mode (telegram/log).
 - `http://localhost:8080/health/ready` — readiness check: 200 only when Redis, Core API reference data and, in db mode, PostgreSQL are available; otherwise 503 with the same JSON body.
