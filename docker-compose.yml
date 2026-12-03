@@ -199,6 +199,61 @@ services:
       retries: 10
       start_period: 10s
 
+  # --- Observability-профиль (карточка 03 prod-10of10) ---
+  # Не публикует порты наружу: скрейпит сервисы внутри compose-сети;
+  # наружу смотрит только Grafana на 127.0.0.1 (анонимный Viewer, read-only).
+  # Дефолтный `docker compose up --build` БЕЗ профиля стек не меняет (НФТ-13):
+  #   docker compose --profile observability up -d prometheus grafana
+  # Алерты — scripts/ops/observability/alerts.yml; дашборд SLO —
+  # docs/dashboards/notifier-slo.json; описание — docs/observability.md.
+  prometheus:
+    image: "prom/prometheus:v3.16.0"
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *default-logging
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./scripts/ops/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./scripts/ops/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheusdata:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/ready >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  grafana:
+    image: "grafana/grafana:12.4.16"
+    profiles: [observability]
+    restart: unless-stopped
+    logging: *default-logging
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      # Учебный стенд: анонимный Viewer без логина, изменения дашбордов в UI
+      # запрещены (источник правды — docs/dashboards/ в репозитории).
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "false"
+    volumes:
+      - ./scripts/ops/observability/grafana:/etc/grafana/provisioning:ro
+      - ./docs/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
 volumes:
   pgdata:
   redisdata:
+  prometheusdata:
+  grafanadata:

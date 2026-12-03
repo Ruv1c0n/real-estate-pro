@@ -1,0 +1,26 @@
+# Prometheus: scrape /metrics трёх сервисов (карточка 03 prod-10of10).
+# Поднимается профилем observability: docker compose --profile observability up -d
+# (дефолтный `up --build` без профиля не меняется — НФТ-13).
+# Метрики notifier реализованы (карточка 01, #125/#164); core-api и collector —
+# приедут с их частями карточки 01: пока target недоступен, Prometheus честно
+# показывает down, правилам по их метрикам не хватает данных (не срабатывают).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: notifier
+    static_configs:
+      - targets: ["notifier:8080"]
+  - job_name: core-api
+    static_configs:
+      - targets: ["core-api:8000"]
+  - job_name: collector
+    static_configs:
+      - targets: ["collector:8001"]
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
