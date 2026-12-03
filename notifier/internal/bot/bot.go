@@ -3,15 +3,14 @@ package bot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
-	"notifier/internal/dicts"
 	"notifier/internal/model"
 	"notifier/internal/store"
 	"notifier/internal/telegram"
@@ -20,6 +19,8 @@ import (
 // API — то, что боту нужно от Telegram-клиента (удобно подменять в тестах).
 type API interface {
 	SendMessage(ctx context.Context, chatID int64, text string) error
+	SendMessageWithKeyboard(ctx context.Context, chatID int64, text string, keyboard *telegram.InlineKeyboardMarkup) error
+	AnswerCallbackQuery(ctx context.Context, callbackQueryID, text string) error
 	GetUpdates(ctx context.Context, offset int64) ([]telegram.Update, error)
 }
 
@@ -45,14 +46,16 @@ type ChatCleaner interface {
 }
 
 type Bot struct {
-	api     API
-	subs    store.Store
-	dicts   Validator
-	cleaner ChatCleaner
+	api      API
+	subs     store.Store
+	dicts    Validator
+	cleaner  ChatCleaner
+	wizardMu sync.Mutex
+	wizards  map[int64]*subscriptionWizard
 }
 
 func New(api API, subs store.Store, dicts Validator) *Bot {
-	return &Bot{api: api, subs: subs, dicts: dicts}
+	return &Bot{api: api, subs: subs, dicts: dicts, wizards: make(map[int64]*subscriptionWizard)}
 }
 
 // WithChatCleaner подключает очистку отложенных заданий чата при /stop
@@ -64,15 +67,15 @@ func (b *Bot) WithChatCleaner(c ChatCleaner) *Bot {
 
 const helpText = `Я присылаю новые объявления о недвижимости под ваши фильтры.
 
-/start — зарегистрироваться и показать помощь
+Нажмите «Новая подписка» или введите /subscribe — бот последовательно спросит тип сделки, город, комнаты и бюджет. Большинство ответов выбирается кнопками.
+
+/list — мои подписки и кнопки удаления
+/cancel — отменить текущее создание подписки
+/stop — удалить меня и все мои подписки
+
+Старый формат тоже работает:
 /subscribe city=Minsk rooms=1 max=400 deal=rent
-  параметры (нужен хотя бы один):
-  city — город (латиницей), country — код страны (BY),
-  deal — rent или sale, rooms — число комнат или studio,
-  min / max — цена в USD (целое)
-/list — мои подписки
-/unsubscribe <id> — удалить подписку
-/stop — удалить меня и все мои подписки`
+Дополнительно: country=BY, min=100, rooms=studio.`
 
 // Run крутит long polling до отмены контекста.
 func (b *Bot) Run(ctx context.Context) {
@@ -94,6 +97,10 @@ func (b *Bot) Run(ctx context.Context) {
 		}
 		for _, u := range updates {
 			offset = u.UpdateID + 1
+			if u.CallbackQuery != nil {
+				b.handleCallback(ctx, *u.CallbackQuery)
+				continue
+			}
 			if u.Message == nil || u.Message.Text == "" {
 				continue
 			}
@@ -108,81 +115,58 @@ func (b *Bot) handle(ctx context.Context, chatID int64, text string) {
 		return
 	}
 	cmd := strings.ToLower(fields[0])
-	if i := strings.IndexByte(cmd, '@'); i > 0 { // /list@my_bot -> /list
+	if i := strings.IndexByte(cmd, '@'); i > 0 {
 		cmd = cmd[:i]
 	}
 	args := fields[1:]
 
-	var reply string
-	switch cmd {
-	case "/start":
-		reply = b.start(ctx, chatID)
-	case "/help":
-		reply = helpText
-	case "/subscribe":
-		reply = b.subscribe(ctx, chatID, args)
-	case "/list":
-		reply = b.list(ctx, chatID)
-	case "/unsubscribe":
-		reply = b.unsubscribe(ctx, chatID, args)
-	case "/stop":
-		reply = b.stop(ctx, chatID)
-	default:
-		if !strings.HasPrefix(cmd, "/") {
+	if !strings.HasPrefix(cmd, "/") {
+		if _, ok := b.getWizard(chatID); ok {
+			b.handleWizardText(ctx, chatID, text)
 			return
 		}
-		reply = "Не знаю такую команду. /help — список команд."
+		b.sendKeyboard(ctx, chatID, "Выберите действие кнопкой ниже.", mainMenuKeyboard())
+		return
 	}
-	b.send(ctx, chatID, reply)
+
+	switch cmd {
+	case "/start":
+		b.clearWizard(chatID)
+		b.sendKeyboard(ctx, chatID, b.start(ctx, chatID), mainMenuKeyboard())
+	case "/help":
+		b.clearWizard(chatID)
+		b.sendKeyboard(ctx, chatID, helpText, mainMenuKeyboard())
+	case "/subscribe":
+		b.clearWizard(chatID)
+		if len(args) == 0 {
+			b.startWizard(ctx, chatID)
+			return
+		}
+		b.sendKeyboard(ctx, chatID, b.subscribe(ctx, chatID, args), subscriptionActionsKeyboard())
+	case "/list":
+		b.clearWizard(chatID)
+		b.sendList(ctx, chatID)
+	case "/unsubscribe":
+		b.clearWizard(chatID)
+		b.sendKeyboard(ctx, chatID, b.unsubscribe(ctx, chatID, args), subscriptionActionsKeyboard())
+	case "/stop":
+		b.clearWizard(chatID)
+		b.sendKeyboard(ctx, chatID, b.stop(ctx, chatID), mainMenuKeyboard())
+	case "/cancel":
+		b.clearWizard(chatID)
+		b.sendKeyboard(ctx, chatID, "Создание подписки отменено.", mainMenuKeyboard())
+	default:
+		b.sendKeyboard(ctx, chatID, "Не знаю такую команду. Выберите действие или откройте помощь.", mainMenuKeyboard())
+	}
 }
 
 func (b *Bot) subscribe(ctx context.Context, chatID int64, args []string) string {
-	n, err := b.subs.CountForChat(ctx, chatID)
-	if err != nil {
-		log.Printf("bot: count subscriptions (chat %d): %v", chatID, err)
-		return msgUnavailable
-	}
-	if n >= MaxSubscriptionsPerUser {
-		return fmt.Sprintf("У вас уже %d подписок — это максимум. /list покажет ваши подписки, /unsubscribe удалит лишнюю.", MaxSubscriptionsPerUser)
-	}
 	s, err := ParseSubscription(args)
 	if err != nil {
 		return "Не получилось: " + err.Error() + "\nПример: /subscribe city=Minsk rooms=1 max=400"
 	}
-	s.Country, s.City, err = b.dicts.Validate(ctx, s.Country, s.City)
-	if err != nil {
-		// Недоступность справочников может нести детали (URL core-api) — в чат
-		// идёт нейтральный текст (L6). Ошибки валидации («неизвестный город»)
-		// — пользовательские, их показываем как есть.
-		if errors.Is(err, dicts.ErrUnavailable) {
-			log.Printf("bot: validate subscription (chat %d): %v", chatID, err)
-			return msgUnavailable
-		}
-		return "Не получилось: " + err.Error()
-	}
-	s.ChatID = chatID
-	s, err = b.subs.Add(ctx, s)
-	if err != nil {
-		log.Printf("bot: add subscription (chat %d): %v", chatID, err)
-		return msgUnavailable
-	}
-	return fmt.Sprintf("Подписка #%d создана: %s", s.ID, Describe(s))
-}
-
-func (b *Bot) list(ctx context.Context, chatID int64) string {
-	subs, err := b.subs.ByChat(ctx, chatID)
-	if err != nil {
-		log.Printf("bot: list subscriptions (chat %d): %v", chatID, err)
-		return msgUnavailable
-	}
-	if len(subs) == 0 {
-		return "Подписок пока нет. Создайте: /subscribe city=Minsk rooms=1 max=400"
-	}
-	var sb strings.Builder
-	for _, s := range subs {
-		fmt.Fprintf(&sb, "#%d: %s\n", s.ID, Describe(s))
-	}
-	return strings.TrimSpace(sb.String())
+	reply, _ := b.createSubscription(ctx, chatID, s)
+	return reply
 }
 
 func (b *Bot) unsubscribe(ctx context.Context, chatID int64, args []string) string {

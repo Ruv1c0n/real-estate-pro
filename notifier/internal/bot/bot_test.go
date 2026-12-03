@@ -20,14 +20,32 @@ import (
 
 // fakeAPI записывает отправленные сообщения вместо реального Telegram.
 type fakeAPI struct {
-	mu   sync.Mutex
-	sent []string
+	mu              sync.Mutex
+	sent            []string
+	keyboards       []*telegram.InlineKeyboardMarkup
+	answeredQueries []string
 }
 
 func (f *fakeAPI) SendMessage(_ context.Context, _ int64, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, text)
+	f.keyboards = append(f.keyboards, nil)
+	return nil
+}
+
+func (f *fakeAPI) SendMessageWithKeyboard(_ context.Context, _ int64, text string, keyboard *telegram.InlineKeyboardMarkup) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, text)
+	f.keyboards = append(f.keyboards, keyboard)
+	return nil
+}
+
+func (f *fakeAPI) AnswerCallbackQuery(_ context.Context, callbackQueryID, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answeredQueries = append(f.answeredQueries, callbackQueryID)
 	return nil
 }
 
@@ -42,6 +60,15 @@ func (f *fakeAPI) last() string {
 		return ""
 	}
 	return f.sent[len(f.sent)-1]
+}
+
+func (f *fakeAPI) lastKeyboard() *telegram.InlineKeyboardMarkup {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.keyboards) == 0 {
+		return nil
+	}
+	return f.keyboards[len(f.keyboards)-1]
 }
 
 // stubValidator подменяет справочники Core API.

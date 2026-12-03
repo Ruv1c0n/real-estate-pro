@@ -8,15 +8,23 @@ Go-сервис уведомлений: Telegram-бот, consumer Redis Streams 
 
 | Пакет | Назначение |
 |---|---|
-| `bot` | Telegram-команды `/start`, `/subscribe`, `/list`, `/unsubscribe <id>`, `/stop`; валидация подписок по справочникам (с фолбэком на stale-кэш) |
+| `bot` | Inline-меню, пошаговое создание и удаление подписок; команды `/start`, `/subscribe`, `/list`, `/unsubscribe <id>`, `/cancel`, `/stop`; валидация по справочникам |
 | `store` | Пользователи и подписки: `Postgres` (схема `notifier`) или `Memory` (fallback без БД) |
 | `db` | Пул pgx, DSN из `POSTGRES_*` частей (keyword-value, quote-безопасный) или legacy `DATABASE_URL` |
 | `migrate` | Встроенный раннер: применяет `migrations/*.sql` лексикографически при старте |
 | `notify` | Journal (журнал, UNIQUE user+listing), Limiter (окно 30/час), Queue (отложенные, backoff по `available_at`), Dispatcher |
 | `stream` | Consumer group `notifier` с позиции 0, `XREADGROUP`, `XAUTOCLAIM` (pending > 30 с), 8 воркеров |
 | `dicts` | Клиент справочников Core API + кэш |
-| `telegram` | Отправка через Bot API; без токена — режим `log` (stdout) |
+| `telegram` | Bot API: сообщения, inline-клавиатуры, `callback_query`; без токена — режим `log` (stdout) |
 | `model` | `RawListing`-событие (`ParseEvent`/`Validate`), подписки |
+
+## Telegram-бот
+
+`/start` открывает главное меню с кнопками «Новая подписка», «Мои подписки» и «Помощь». Создание подписки идёт в последовательности «тип сделки → город → комнаты → бюджет → подтверждение». На каждом шаге доступны «Назад» и «Отмена», необязательные фильтры можно пропустить.
+
+Город вводится обычным сообщением. Бюджет выбирается кнопкой или вводится как `600` (максимум), `300-600`, `от 300`, `до 600`. Перед сохранением бот показывает весь фильтр и требует подтверждения. В `/list` каждая подписка имеет кнопку удаления с дополнительным подтверждением.
+
+Формат `/subscribe city=Minsk rooms=1 max=400 deal=rent` сохранён для совместимости. Черновики незавершённых диалогов хранятся в памяти 30 минут и очищаются при `/stop`, `/cancel` или запуске другой команды.
 
 ## HTTP
 
@@ -35,11 +43,6 @@ Go-сервис уведомлений: Telegram-бот, consumer Redis Streams 
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB` | Адрес PostgreSQL по частям; не заданы всё — memory-режим (лог `DB disabled: running in memory mode`) |
 | `POSTGRES_SSLMODE` | `sslmode` в собираемом DSN; пусто = `disable` |
 | `DATABASE_URL` | Legacy-вариант целиком (проверяется первым; только форматы, парсируемые pgx) |
-| `CORE_API_URL` | Адрес Core API для справочников (дефолт `http://localhost:8000`) |
-| `NOTIFIER_NOTIFICATIONS_PER_HOUR` | Лимит уведомлений за скользящий час на пользователя (ТЗ 3.6; дефолт 30). Неположительное или мусорное значение — фатальная ошибка старта |
-| `NOTIFIER_WORKERS` | Размер пула воркеров consumer'а `listings.new` (ТЗ 3.6; дефолт 8) |
-| `NOTIFIER_STREAM_LEN_THRESHOLD` | Мягкий порог WARN длины стрима `listings.new` (дефолт 10000); WARN не влияет на доставку и не обрезает стрим |
-| `NOTIFIER_STREAM_CLEANUP_INTERVAL` | Период безопасной очистки стрима — только подтверждённые записи за границей min-pending (ТЗ 4.3; дефолт 5m) |
 | `ADMIN_KEY` | Ключ `/debug/event`; пусто — эндпоинт отвечает 404 |
 
 ## Запуск
@@ -72,4 +75,4 @@ NOTIFIER_TEST_REDIS_ADDR='127.0.0.1:6379' go test -race -count=1 -p 1 ./...
 
 ## Статус
 
-По коду ТЗ — 100%. Этап 2 и надёжностная волна в main (условный XACK, Pg-тесты в CI, UserExists, available_at-синк, очистка stream и env-параметры — см. раздел «Target configuration» корневого README). Follow-up issues #109/#110/#136/#144 (TestMain Pg-тестов, город-омонимы справочников, reason в журнале, раннер схемы под per-service роли) закрыты — открытых хвостов нет.
+По коду ТЗ — 100%; надёжностные хвосты — в открытых PR (`#68` условный XACK, `#69` Pg-тесты в CI, `#70` UserExists, `#71` infra-гигиена, `#72` available_at, `#73` очистка stream/env-параметры): см. раздел «Target configuration» корневого README.
