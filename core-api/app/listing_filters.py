@@ -13,7 +13,7 @@ class ListingFilters(BaseModel):
         max_length=2,
         pattern=r"^[A-Z]{2}$",
     )
-    city: str | None = Field(default=None, pattern=r"\S")
+    city: str | None = Field(default=None, max_length=128, pattern=r"\S")
 
     price_min: Decimal | None = Field(default=None, ge=0)
     price_max: Decimal | None = Field(default=None, ge=0)
@@ -23,7 +23,7 @@ class ListingFilters(BaseModel):
     area_min: Decimal | None = Field(default=None, ge=0)
     area_max: Decimal | None = Field(default=None, ge=0)
 
-    source: str | None = Field(default=None, pattern=r"\S")
+    source: str | None = Field(default=None, max_length=64, pattern=r"\S")
 
     sort: Literal[
         "price_asc",
