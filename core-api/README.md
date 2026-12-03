@@ -10,21 +10,24 @@ Python/FastAPI-сервис: объявления, поиск, справочн�
 |---|---|
 | `main.py` | FastAPI-приложение: lifespan (движок БД + Redis), логирование, `/` |
 | `health.py`, `health_models.py` | `GET /health` (200 ready / 200 degraded / 503), `/health/live`, `/health/ready` — семантика ФТ-2.7 |
-| `config.py` | `DATABASE_URL` (приоритет) или `POSTGRES_*` части с %-экранированием (quote); `REDIS_URL`; `LOG_LEVEL` |
+| `config.py` | `DATABASE_URL` (приоритет) или `POSTGRES_*` части с %-экранированием (quote); `REDIS_URL`; `CORE_API_LOG_LEVEL` |
 | `error_handlers.py` | Ошибки API в формате `{error, message}`, включая 422 (НФТ-12) |
-| `listing_filters.py` | Валидация фильтров `GET /api/v1/listings` (deal_type, страна/город, цена, комнаты, площадь, source, sort, page/size) — модель готова; GET с фильтрами в работе (PR #90) |
-| `listings.py`, `in_memory_listing_store.py` | `POST /api/v1/listings` — 201 `{id, created:true}` / 200 `{id, created:false}`, дедуп по `(source, external_id)` (ФТ-2.1, PR #89) |
+| `listing_filters.py` | Валидация фильтров `GET /api/v1/listings` (deal_type, страна/город, цена, комнаты, площадь, source, sort, page/size); подключён к GET (PR #90) |
+| `listings.py`, `postgres_listing_store.py`, `listing_store.py` | `POST /api/v1/listings` — 201 `{id, created:true}` / 200 `{id, created:false}`, дедуп по `(source, external_id)` (ФТ-2.1, PR #89); `GET /api/v1/listings` + `GET /api/v1/listings/{id}` — поиск/сортировка/пагинация (ФТ-2.2/2.3, PR #90); штатный запуск — только pg-стор схемы `core` (PR #95), in-memory стор — только для тестов |
+| `listing_cache.py` | Redis-кэш выдачи `GET /api/v1/listings`: TTL 600 с (`CORE_API_CACHE_TTL_SECONDS`), ключ с учётом параметров и `cache:version`, инвалидация через outbox (PR #138; доработки — PR #174, issue #142) |
+| `reference_data.py` | Справочники `GET /api/v1/countries`, `/cities`, `/sources`, `/currencies` (ФТ-2.4, PR #129) — notifier ждёт их через readiness |
+| `outbox.py`, `listing_events.py` | Transactional outbox: объявление + задание одной транзакцией, фоновая публикация `XADD listings.new` (ФТ-2.5, PR #95; контракт — contracts.md §2) |
+| `listing_body_limit.py` | Лимит размера тела POST (128 КБ), отказ в формате `{error, message}` |
 | `redis_client.py`, `database.py`, `logging_setup.py` | Клиенты Redis/SQLAlchemy, настройка логов |
-| `alembic/` | Миграции схемы `core` (схема — PR #81, дизайн в [docs/core-schema-draft.md](../docs/core-schema-draft.md)) |
+| `alembic/` | Миграции схемы `core`: `0001` схема (PR #81), `0002` роли per-service (PR #82), `0003` индексы/проверки (PR #132); дизайн в [docs/core-schema-draft.md](../docs/core-schema-draft.md) |
 
 OpenAPI автоматически: `http://localhost:8000/docs`.
 
-## Планируется (набросок, по ТЗ и плану Тимура)
+## Планируется
 
-- `GET /api/v1/listings`, `GET /api/v1/listings/{id}` — поиск/сортировка/пагинация за подключённым `ListingFilters` (PR #90).
-- Справочники `countries/cities/sources/currencies` (notifier уже ждёт их через readiness).
-- Transactional outbox: сохранение объявления + задания одной транзакцией, фоновый `XADD listings.new` (контракт — contracts.md §2).
-- Кэш списков: TTL 600 с, ключ с учётом параметров и `cache:version`, инвалидация фоновой задачей.
+- Кэш списков: горячий путь, лимиты ключей, контракт `cache_invalidate` (issue #143).
+- Надёжность pg-стора: CAST к типам колонок, ретраи 40001/40P01, upsert mode/event_id (issue #106).
+- Интеграционный тест справочниковой валидации на реальном сторе (issue #108).
 
 ## Переменные окружения
 
@@ -33,7 +36,8 @@ OpenAPI автоматически: `http://localhost:8000/docs`.
 | `DATABASE_URL` | DSN целиком (`postgresql+asyncpg://...`); имеет приоритет над `POSTGRES_*` |
 | `POSTGRES_HOST/PORT/USER/PASSWORD/DB` | Адрес по частям; значения %-экранируются |
 | `REDIS_URL` | Адрес Redis (дефолт `redis://localhost:6379/0`) |
-| `LOG_LEVEL` | `DEBUG`…`CRITICAL`, дефолт `INFO` |
+| `CORE_API_LOG_LEVEL` | Уровень логирования от `DEBUG` до `CRITICAL`. По умолчанию `INFO`. |
+| `CORE_API_CACHE_TTL_SECONDS` | Срок хранения страницы выдачи `GET /api/v1/listings` в Redis, в секундах. По умолчанию `600`. |
 
 ## Запуск
 

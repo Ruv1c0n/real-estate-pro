@@ -117,7 +117,7 @@ async def test_worker_backs_off_failed_redis_operations_independently(
     await run_outbox_worker(store, redis, stop, invalidate_next=invalidate_next)
 
     assert published_at == [2]
-    assert invalidation_attempts == [0, 1, 3, 7, 15, 31, 61, 91, 91, 92]
+    assert invalidation_attempts == [0, 1, 3, 7, 15, 31, 61, 91, 92, 93]
     assert [r.getMessage() for r in caplog.records if r.name == "app.outbox"] == [
         "Outbox publish failed: stream unavailable",
         "Outbox cache_invalidate failed: cache unavailable",
@@ -178,3 +178,85 @@ async def test_worker_retries_after_missing_outbox_table(caplog):
         for record in caplog.records
     )
     redis.xadd.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_worker_coalesces_cache_invalidations_without_delaying_publish(
+    monkeypatch,
+):
+    stop = asyncio.Event()
+    store = AsyncMock()
+    redis = AsyncMock()
+    current_time = 0.0
+    invalidated_at = []
+
+    monkeypatch.setattr("app.outbox.monotonic", lambda: current_time)
+
+    async def publish_next(_publish):
+        nonlocal current_time
+        current_time += 0.25
+        if current_time >= 2.5:
+            stop.set()
+        return True
+
+    async def invalidate_next(invalidate):
+        await invalidate()
+        invalidated_at.append(current_time)
+        return True
+
+    store.publish_next.side_effect = publish_next
+
+    await run_outbox_worker(
+        store,
+        redis,
+        stop,
+        poll_interval=0.25,
+        invalidate_next=invalidate_next,
+    )
+
+    assert store.publish_next.await_count == 10
+    assert invalidated_at == [0.25, 1.25, 2.25]
+    assert redis.incr.await_count == 3
+
+
+@pytest.mark.anyio
+async def test_worker_invalidates_cache_between_listing_publications():
+    stop = asyncio.Event()
+    store = AsyncMock()
+    redis = AsyncMock()
+    pending_listings = [{"listing_id": 101}, {"listing_id": 102}]
+    pending_invalidation = True
+
+    async def publish_next(publish):
+        if not pending_listings:
+            return False
+
+        await publish(pending_listings.pop(0))
+        if not pending_listings and not pending_invalidation:
+            stop.set()
+        return True
+
+    async def invalidate_next(invalidate):
+        nonlocal pending_invalidation
+
+        if not pending_invalidation:
+            return False
+
+        await invalidate()
+        pending_invalidation = False
+        if not pending_listings:
+            stop.set()
+        return True
+
+    store.publish_next.side_effect = publish_next
+
+    async with asyncio.timeout(2):
+        await run_outbox_worker(
+            store,
+            redis,
+            stop,
+            poll_interval=0.01,
+            invalidate_next=invalidate_next,
+        )
+
+    assert [call[0] for call in redis.mock_calls] == ["xadd", "incr", "xadd"]

@@ -7,6 +7,7 @@ from app.error_handlers import register_error_handlers
 from app.listing_filters import ListingFilters
 from fastapi import FastAPI, Query
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 
 @pytest.fixture
@@ -165,3 +166,19 @@ def test_http_filters_openapi_query_parameters(client: TestClient):
         "date_asc",
         "date_desc",
     }
+
+
+@pytest.mark.parametrize(("field", "limit"), [("city", 128), ("source", 64)])
+def test_text_filter_length_limit(field, limit):
+    params = {"country": "BY", field: "a" * limit}
+
+    filters = ListingFilters.model_validate(params)
+    assert getattr(filters, field) == "a" * limit
+
+    params[field] = "a" * (limit + 1)
+    with pytest.raises(ValidationError) as exc:
+        ListingFilters.model_validate(params)
+
+    error = exc.value.errors()[0]
+    assert error["loc"] == (field,)
+    assert error["type"] == "string_too_long"

@@ -484,6 +484,46 @@ async def test_cache_invalidation_retries_after_redis_failure(
 
 
 @pytest.mark.anyio
+async def test_cache_invalidation_processes_batch_with_one_increment(outbox_listing):
+    engine, store, _ = outbox_listing
+    redis = AsyncMock()
+    invalidate = partial(invalidate_listings_cache, redis)
+
+    # Фикстура уже создала первое событие инвалидации.
+    async with engine.begin() as connection:
+        await connection.execute(
+            text("""
+                INSERT INTO core.outbox_events (event_id, kind, payload)
+                VALUES (:event_id, 'cache_invalidate', '{}')
+            """),
+            {"event_id": uuid4()},
+        )
+
+    pending = text("""
+        SELECT published_at IS NULL
+        FROM core.outbox_events
+        WHERE kind = 'cache_invalidate'
+        ORDER BY id
+    """)
+
+    redis.incr.side_effect = RedisConnectionError("Redis unavailable")
+    with pytest.raises(RedisConnectionError):
+        await store.invalidate_next(invalidate)
+
+    async with engine.connect() as connection:
+        assert (await connection.scalars(pending)).all() == [True, True]
+
+    redis.incr.reset_mock(side_effect=True)
+    redis.incr.return_value = 8
+
+    assert await store.invalidate_next(invalidate)
+    redis.incr.assert_awaited_once_with(CACHE_VERSION_KEY)
+
+    async with engine.connect() as connection:
+        assert (await connection.scalars(pending)).all() == [False, False]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("second_source", "changes", "second_changes", "expected_pairs"),
     [
