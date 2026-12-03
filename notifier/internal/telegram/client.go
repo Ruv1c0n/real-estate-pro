@@ -53,8 +53,9 @@ func NewClient(token string) *Client {
 }
 
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID      int64          `json:"update_id"`
+	Message       *Message       `json:"message"`
+	CallbackQuery *CallbackQuery `json:"callback_query"`
 }
 
 type Message struct {
@@ -62,6 +63,21 @@ type Message struct {
 	Chat struct {
 		ID int64 `json:"id"`
 	} `json:"chat"`
+}
+
+type CallbackQuery struct {
+	ID      string   `json:"id"`
+	Data    string   `json:"data"`
+	Message *Message `json:"message"`
+}
+
+type InlineKeyboardMarkup struct {
+	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
+}
+
+type InlineKeyboardButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data"`
 }
 
 type apiResponse struct {
@@ -141,10 +157,30 @@ func (c *Client) call(ctx context.Context, method string, payload, out any) erro
 
 // SendMessage отправляет обычное текстовое сообщение.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
-	return c.call(ctx, "sendMessage", map[string]any{
+	return c.sendMessage(ctx, chatID, text, nil)
+}
+
+func (c *Client) SendMessageWithKeyboard(ctx context.Context, chatID int64, text string, keyboard *InlineKeyboardMarkup) error {
+	return c.sendMessage(ctx, chatID, text, keyboard)
+}
+
+func (c *Client) sendMessage(ctx context.Context, chatID int64, text string, keyboard *InlineKeyboardMarkup) error {
+	payload := map[string]any{
 		"chat_id": chatID,
 		"text":    text,
-	}, nil)
+	}
+	if keyboard != nil {
+		payload["reply_markup"] = keyboard
+	}
+	return c.call(ctx, "sendMessage", payload, nil)
+}
+
+func (c *Client) AnswerCallbackQuery(ctx context.Context, callbackQueryID, text string) error {
+	payload := map[string]any{"callback_query_id": callbackQueryID}
+	if text != "" {
+		payload["text"] = text
+	}
+	return c.call(ctx, "answerCallbackQuery", payload, nil)
 }
 
 // GetUpdates — long polling: ждёт новые сообщения до 30 секунд.
@@ -153,7 +189,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 	err := c.call(ctx, "getUpdates", map[string]any{
 		"offset":          offset,
 		"timeout":         30,
-		"allowed_updates": []string{"message"},
+		"allowed_updates": []string{"message", "callback_query"},
 	}, &updates)
 	return updates, err
 }
