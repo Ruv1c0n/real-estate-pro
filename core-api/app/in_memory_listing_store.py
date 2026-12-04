@@ -37,6 +37,12 @@ def _matches_filters(listing: StoredListing, filters: ListingFilters) -> bool:
 
 
 class InMemoryListingStore:
+    """Хранилище для тестов без PostgreSQL.
+
+    Сохраняет переданное значение price_usd. Проверку цены по курсу
+    из справочника покрывают интеграционные тесты PostgresListingStore.
+    """
+
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._listings: dict[int, StoredListing] = {}
@@ -136,3 +142,9 @@ class InMemoryListingStore:
                 self._next_unpublished += 1
 
             return True
+
+    async def has_pending_cache_invalidation(self) -> bool:
+        return False
+
+    async def invalidate_next(self, invalidate: Callable[[], Awaitable[None]]) -> bool:
+        return False

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,6 +71,84 @@ func TestValidateCityWithoutCountry(t *testing.T) {
 	}
 	if country != "RU" || city != "Moscow" {
 		t.Fatalf("got (%q, %q), want (RU, Moscow)", country, city)
+	}
+}
+
+// TestValidateAmbiguousSameNameAcrossCountries — города с одним каноническим
+// именем в разных странах: любой второй матч даёт неоднозначность, даже когда
+// имена совпадают. Раньше условие «ct.Name != foundCity» пропускало этот кейс
+// и «последний выигрывает» молча привязывал подписку к последней стране
+// (ТЗ 3.7 «неоднозначные значения дают 422», issue #110).
+func TestValidateAmbiguousSameNameAcrossCountries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/countries":
+			w.Write([]byte(`[{"code":"BY","name":"Беларусь"},{"code":"RU","name":"Россия"}]`))
+		case "/api/v1/cities":
+			switch r.URL.Query().Get("country") {
+			case "BY":
+				w.Write([]byte(`[{"country":"BY","name":"Minsk","aliases":[]}]`))
+			case "RU":
+				w.Write([]byte(`[{"country":"RU","name":"Minsk","aliases":[]}]`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	c.ttl = 0
+
+	_, _, err := c.Validate(context.Background(), "", "Minsk")
+	if err == nil {
+		t.Fatal("Validate города-омонима без страны = nil, want ошибка неоднозначности")
+	}
+	if !strings.Contains(err.Error(), "нескольких странах") {
+		t.Errorf("err = %v, want «город есть в нескольких странах»", err)
+	}
+}
+
+// TestValidateAmbiguousBeatsLaterFetchFailure — ошибка неоднозначности
+// возвращается сразу после второго матча: города-омонимы уже найдены в двух
+// странах, и сбой запроса к справочнику следующей страны не подменяет её
+// ошибкой недоступности — пользователю уже можно подсказать country=XX.
+func TestValidateAmbiguousBeatsLaterFetchFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/countries":
+			w.Write([]byte(`[{"code":"BY","name":"Беларусь"},{"code":"RU","name":"Россия"},{"code":"PL","name":"Польша"}]`))
+		case "/api/v1/cities":
+			switch r.URL.Query().Get("country") {
+			case "BY":
+				w.Write([]byte(`[{"country":"BY","name":"Minsk","aliases":[]}]`))
+			case "RU":
+				w.Write([]byte(`[{"country":"RU","name":"Minsk","aliases":[]}]`))
+			case "PL":
+				w.WriteHeader(http.StatusInternalServerError) // сбой справочника третьей страны
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	c.ttl = 0
+
+	_, _, err := c.Validate(context.Background(), "", "Minsk")
+	if err == nil {
+		t.Fatal("Validate города-омонима при сбое третьей страны = nil, want ошибка неоднозначности")
+	}
+	if strings.Contains(err.Error(), "справочники недоступны") {
+		t.Errorf("ошибка недоступности подменила неоднозначность: %v", err)
+	}
+	if !strings.Contains(err.Error(), "нескольких странах") {
+		t.Errorf("err = %v, want «город есть в нескольких странах»", err)
 	}
 }
 
