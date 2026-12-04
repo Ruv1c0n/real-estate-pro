@@ -1,0 +1,87 @@
+# .github/workflows/deploy.yml
+# Публикация образов в GHCR (карточка 07 prod-10of10, issue-план Даниила):
+# те же образы, что собирает `docker compose build`, пушатся в
+# ghcr.io/ruv1c0n/real-estate-pro/<service> с тегом sha-<короткий sha> и
+# latest. На пуш тега v* образы дополнительно получают тег версии —
+# воспроизводимость деплоя и откат на предыдущий sha (см. .github/CICD.md).
+# Поднимает staging-контур docker-compose.staging.yml на другой машине
+# без пересборки. GITHUB_TOKEN — без новых секретов (packages: write).
+#
+# SBOM (syft, SPDX) по каждому образу — артефакт прогона; подпись cosign —
+# «when-needed», не блокер.
+name: deploy
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+# Деплой не отменяется новым пушем посреди пуша образов: последовательные
+# прогоны переопределяют latest в порядке коммитов.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    # Сборка трёх образов (go + два python) дольше тестовых джоб — 20 минут.
+    timeout-minutes: 20
+    env:
+      REGISTRY: ghcr.io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Тег образа (sha-N на main, vX.Y.Z на релизном теге)
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "IMAGE_TAG=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
+          else
+            echo "IMAGE_TAG=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Docker login GHCR (GITHUB_TOKEN, без новых секретов)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: docker compose build (те же образы, что в dev)
+        run: docker compose build
+
+      - name: Push core-api/collector/notifier ($IMAGE_TAG + latest)
+        run: |
+          # ghcr требует нижний регистр в пути репозитория
+          REPO_LC="${GITHUB_REPOSITORY,,}"
+          for svc in core-api collector notifier; do
+            img="${REGISTRY}/${REPO_LC}/${svc}"
+            docker tag "${img}:${IMAGE_TAG}" "${img}:latest"
+            docker push "${img}:${IMAGE_TAG}"
+            docker push "${img}:latest"
+          done
+
+      - name: SBOM notifier (syft, SPDX-JSON, артефакт прогона)
+        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          image: ghcr.io/ruv1c0n/real-estate-pro/notifier:${{ env.IMAGE_TAG }}
+          format: spdx-json
+          artifact-name: sbom-notifier.spdx.json
+
+      - name: SBOM core-api
+        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          image: ghcr.io/ruv1c0n/real-estate-pro/core-api:${{ env.IMAGE_TAG }}
+          format: spdx-json
+          artifact-name: sbom-core-api.spdx.json
+
+      - name: SBOM collector
+        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          image: ghcr.io/ruv1c0n/real-estate-pro/collector:${{ env.IMAGE_TAG }}
+          format: spdx-json
+          artifact-name: sbom-collector.spdx.json

@@ -100,6 +100,10 @@ services:
       postgres:
         condition: service_healthy
   core-api:
+    # Имя образа = путь в GHCR (карточка 07): deploy.yml пушит собранное
+    # как ghcr.io/ruv1c0n/real-estate-pro/core-api:<IMAGE_TAG>, локальная
+    # разработка собирает тот же образ с тегом local из исходников.
+    image: "ghcr.io/ruv1c0n/real-estate-pro/core-api:${IMAGE_TAG:-local}"
     build: ./core-api
     restart: unless-stopped
     logging: *default-logging
@@ -136,6 +140,7 @@ services:
       start_period: 15s
 
   collector:
+    image: "ghcr.io/ruv1c0n/real-estate-pro/collector:${IMAGE_TAG:-local}"
     build: ./collector
     restart: unless-stopped
     logging: *default-logging
@@ -186,6 +191,7 @@ services:
       start_period: 5s
 
   notifier:
+    image: "ghcr.io/ruv1c0n/real-estate-pro/notifier:${IMAGE_TAG:-local}"
     build: ./notifier
     restart: unless-stopped
     logging: *default-logging

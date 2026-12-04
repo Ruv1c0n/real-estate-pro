@@ -1,0 +1,45 @@
+# Staging-контур из образов GHCR без пересборки (карточка 07 prod-10of10).
+#
+# Использование (см. .github/CICD.md «Деплой из registry»):
+#   STAGING_TAG=sha-abc1234 \
+#   docker compose -f docker-compose.yml -f docker-compose.staging.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d
+#
+# Отличия от dev-стека:
+# - образы тянутся из GHCR по тегу STAGING_TAG (дефолт latest) — build
+#   сброшен через !reset null, пересборки нет;
+# - имя проекта real-estate-staging: контейнеры/сеть/volumes получают
+#   префикс staging_ и не смешиваются с dev-стеком на одной машине;
+# - порты на 127.0.0.1, сдвинуты (18000/18001/18080/15432/16379),
+#   чтобы dev-стек и staging могли работать одновременно;
+# - миграции применяются теми же контейнерами (core-migrations = alembic,
+#   SQL-миграции notifier — встроенным раннером notifier при старте):
+#   чистый staging-volume накатывается автоматически при первом up.
+
+name: real-estate-staging
+
+services:
+  core-migrations:
+    image: "ghcr.io/ruv1c0n/real-estate-pro/core-api:${STAGING_TAG:-latest}"
+    build: !reset null
+  core-api:
+    image: "ghcr.io/ruv1c0n/real-estate-pro/core-api:${STAGING_TAG:-latest}"
+    build: !reset null
+    ports: !override
+      - "127.0.0.1:18000:8000"
+  collector:
+    image: "ghcr.io/ruv1c0n/real-estate-pro/collector:${STAGING_TAG:-latest}"
+    build: !reset null
+    ports: !override
+      - "127.0.0.1:18001:8001"
+  notifier:
+    image: "ghcr.io/ruv1c0n/real-estate-pro/notifier:${STAGING_TAG:-latest}"
+    build: !reset null
+    ports: !override
+      - "127.0.0.1:18080:8080"
+  postgres:
+    ports: !override
+      - "127.0.0.1:15432:5432"
+  redis:
+    ports: !override
+      - "127.0.0.1:16379:6379"
