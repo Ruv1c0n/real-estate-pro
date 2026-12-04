@@ -8,5 +8,10 @@ COPY . .
 RUN CGO_ENABLED=0 go build -o /notifier .
 
 FROM alpine:3.24
+# Non-root (issue #116, trivy DS-0002): бинарник копируется под root,
+# процесс работает от непривилегированного пользователя. Контейнер ничего
+# не пишет на ФС (состояние — в Postgres/Redis), home не нужен.
+RUN adduser -D -H app
 COPY --from=build /notifier /notifier
+USER app
 CMD ["/notifier"]
