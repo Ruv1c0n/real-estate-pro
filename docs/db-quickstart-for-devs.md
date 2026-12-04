@@ -127,6 +127,22 @@ SELECT has_schema_privilege('notifier', 'notifier', 'CREATE');       -- true (00
 SELECT has_database_privilege('notifier', current_database(), 'CREATE'); -- false
 ```
 
+Оговорки 0004 (ТЗ 6.5, issue #144):
+
+- Alembic выполняется только под bootstrap-ролью `app` (в compose/CI это
+  superuser из `POSTGRES_USER`): миграция 0004 делает `ALTER OWNER` и
+  `ALTER DEFAULT PRIVILEGES FOR ROLE app/notifier` — под сервисной ролью
+  или ролью без соответствующих прав миграция не применяется.
+- Если `app` — не superuser (внешняя БД): после 0004 `app` больше не
+  владелец таблиц notifier, ALTER по ним выполняет владелец (notifier).
+  DML у `app` сохраняется — компенсационные GRANT выдаются при переносе
+  (после `ALTER OWNER`: записи ACL прежнего владельца смену владельца
+  не переживают).
+- Residual-риск: роль `notifier` не изолирована от роли запуска сервисов.
+  CREATE на свою схему + plpgsql у PUBLIC → INVOKER-функция/триггер
+  исполняется с правами вызывающего; изоляцию от SQL уровня владельца
+  схемы ТЗ 6.5 не требует, для учебного стенда принято сознательно.
+
 ## Частые грабли
 
 - `alembic_version` лежит в `public` — служебная, не удалять и не переносить.
