@@ -6,6 +6,12 @@ on:
   push:
     branches: [main]
 
+# Минимальные права GITHUB_TOKEN (issue #117, аудит P2-14): джобы только
+# читают код; запись (packages/pages) — в отдельных workflow с явным
+# permissions.
+permissions:
+  contents: read
+
 # Новый пуш в ту же ветку отменяет устаревший прогон — экономия минут
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,12 +20,13 @@ concurrency:
 jobs:
   notifier:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: notifier
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: notifier/go.mod
       - name: gofmt
@@ -38,6 +45,7 @@ jobs:
   # собирает internal/db и ждут TestMain в *_test.go.
   notifier-pg-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: notifier
@@ -65,8 +73,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: notifier/go.mod
       - name: go test -race (с живыми Postgres и Redis)
@@ -82,20 +90,46 @@ jobs:
   # Правило ТЗ 6.5: секреты только через .env — ловим случайные коммиты токенов
   gitleaks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v3
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Ловит ошибки docker-compose/Dockerfile до деплоя (зона сквозной интеграции)
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: docker compose config
         run: docker compose config -q
       - name: docker compose build
         run: docker compose build
+
+  # Security-сканирование (issue #117, аудит P2-15/P3-1/P3-2):
+  # gosec по notifier (Go SAST) + trivy config по IaC (compose/Dockerfile).
+  # Скан собранных образов — в GHCR-пайплайне (карточка 07).
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: notifier/go.mod
+      - name: gosec (SAST notifier)
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          cd notifier
+          gosec -quiet ./...
+      - name: trivy config (IaC-скан compose/Dockerfile)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"

@@ -179,15 +179,20 @@ func main() {
 	stop() // отменяем ctx: консьюмер и флашер завершают циклы
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	srv.Shutdown(shutdownCtx)
+	// Таймаут graceful shutdown — процесс всё равно завершается; ошибка
+	// (не закрывшиеся соединения) фиксируется в логе, но не влияет на исход.
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown: %v", err)
+	}
 	<-consumerDone
 	dispatcher.Flush(shutdownCtx)
 	if pool != nil {
 		pool.Close()
 	}
 	// redisClient.Close() дублируется с defer: log.Fatal ниже обходит defer,
-	// поэтому при фатальном выходе закрываем клиент явно.
-	redisClient.Close()
+	// поэтому при фатальном выходе закрываем клиент явно. Ошибка закрытия на
+	// выходе из процесса не восстановима и не влияет на исход.
+	_ = redisClient.Close()
 	if fatalErr != nil {
 		log.Fatal(fatalErr)
 	}
@@ -376,7 +381,9 @@ func newMux(rdb *redis.Client, dictsClient *dicts.Client, pool *pgxpool.Pool, mo
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		res := prober.live(r.Context())
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		// Ошибка записи телу (дисконнект healthcheck'а) не восстановима:
+		// liveness-статус определяется заголовком, тело — вспомогательное.
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status": res.status,
 			"redis":  res.redisOK,
 			"dicts":  res.dictsOK,
@@ -398,7 +405,8 @@ func newMux(rdb *redis.Client, dictsClient *dicts.Client, pool *pgxpool.Pool, mo
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
-		json.NewEncoder(w).Encode(map[string]any{
+		// Дисконнект healthcheck'а после WriteHeader: запись не восстановима.
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status": res.status,
 			"redis":  res.redisOK,
 			"dicts":  res.dictsOK,
@@ -432,7 +440,9 @@ func newMux(rdb *redis.Client, dictsClient *dicts.Client, pool *pgxpool.Pool, mo
 		if _, err := model.ParseEvent(body); err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnprocessableEntity)
-			json.NewEncoder(w).Encode(map[string]string{"error": "validation_error", "message": err.Error()})
+			// Ошибка записи телу ответа (дисконнект клиента) после
+			// WriteHeader не восстановима — статус уже отправлен.
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "validation_error", "message": err.Error()})
 			return
 		}
 		id, err := rdb.XAdd(r.Context(), &redis.XAddArgs{
@@ -445,7 +455,8 @@ func newMux(rdb *redis.Client, dictsClient *dicts.Client, pool *pgxpool.Pool, mo
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
-		json.NewEncoder(w).Encode(map[string]string{"published": "true", "stream_id": id})
+		// Дисконнект клиента после WriteHeader: запись не восстановима.
+		_ = json.NewEncoder(w).Encode(map[string]string{"published": "true", "stream_id": id})
 	})
 
 	return mux

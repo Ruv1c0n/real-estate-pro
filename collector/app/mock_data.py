@@ -210,6 +210,9 @@ def generate_mock_listings(count: int = 550, seed: int = 42) -> list[dict[str, A
     if count < 500:
         raise ValueError("Синтетический дамп по ТЗ 3.4 должен содержать ≥500 объектов")
 
+    # Псевдослучайность здесь — требование ТЗ 3.4: фиксированный seed=42 даёт
+    # детерминированный воспроизводимый дамп (S311 про криптографию не применим;
+    # исключение зафиксировано в pyproject.toml per-file-ignores).
     rng = random.Random(seed)
     base_time = datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)
     items: list[dict[str, Any]] = []
