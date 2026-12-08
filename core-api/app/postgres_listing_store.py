@@ -138,13 +138,18 @@ _HAS_PENDING_CACHE_INVALIDATION = text("""
     )
 """)
 
-_NEXT_CACHE_INVALIDATION = text("""
+_PENDING_CACHE_INVALIDATIONS = text("""
     SELECT id
     FROM core.outbox_events
     WHERE kind = 'cache_invalidate' AND published_at IS NULL
     ORDER BY id
-    LIMIT 1
     FOR UPDATE SKIP LOCKED
+""")
+
+_MARK_CACHE_INVALIDATIONS_PUBLISHED = text("""
+    UPDATE core.outbox_events
+    SET published_at = statement_timestamp()
+    WHERE id = ANY(:event_ids)
 """)
 
 _MARK_EVENT_PUBLISHED = text("""
@@ -329,12 +334,14 @@ class PostgresListingStore:
 
     async def invalidate_next(self, invalidate: Callable[[], Awaitable[None]]) -> bool:
         async with self._engine.begin() as connection:
-            event_id = await connection.scalar(_NEXT_CACHE_INVALIDATION)
-            if event_id is None:
+            event_ids = (await connection.scalars(_PENDING_CACHE_INVALIDATIONS)).all()
+            if not event_ids:
                 return False
 
             await invalidate()
-            await connection.execute(_MARK_EVENT_PUBLISHED, {"event_id": event_id})
+            await connection.execute(
+                _MARK_CACHE_INVALIDATIONS_PUBLISHED, {"event_ids": event_ids}
+            )
             return True
 
     async def search(self, filters: ListingFilters) -> ListingSearchResult:

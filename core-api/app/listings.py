@@ -53,6 +53,10 @@ async def get_listing_store(request: Request) -> ListingStore:
     return request.app.state.listing_store
 
 
+def get_listing_page_cache(request: Request) -> ListingPageCache:
+    return request.app.state.listing_page_cache
+
+
 class DecimalJSONRequest(Request):
     async def json(self):
         body = await self.body()
@@ -166,13 +170,10 @@ async def _load_listing_page(store: ListingStore, filters: ListingFilters) -> st
 
 @router.get("", response_model=ListingPage)
 async def list_listings(
-    request: Request,
     filters: Annotated[ListingFilters, Query()],
     store: Annotated[ListingStore, Depends(get_listing_store)],
+    cache: Annotated[ListingPageCache, Depends(get_listing_page_cache)],
 ) -> Response:
-    cache: ListingPageCache | None = getattr(
-        request.app.state, "listing_page_cache", None
-    )
     load = partial(_load_listing_page, store, filters)
-    body = await load() if cache is None else await cache.get_or_load(filters, load)
+    body = await cache.get_or_load(filters, load)
     return Response(content=body, media_type="application/json")

@@ -14,6 +14,9 @@ from app.listing_filters import ListingFilters
 CACHE_VERSION_KEY = "cache:version"
 CACHE_REDIS_TIMEOUT_SECONDS = 0.3
 CACHE_WARNING_INTERVAL_SECONDS = 60
+CACHE_MAX_PAGE = 10
+CACHE_MAX_PAGE_SIZE = 50
+CACHE_MAX_ENTRY_BYTES = 256 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +71,12 @@ class ListingPageCache:
     async def get_or_load(
         self, filters: ListingFilters, load: Callable[[], Awaitable[str]]
     ) -> str:
-        if await self._has_pending_invalidation():
+        if filters.page > CACHE_MAX_PAGE or filters.size > CACHE_MAX_PAGE_SIZE:
             return await load()
 
         key = None
+        cached = None
+
         try:
             async with asyncio.timeout(CACHE_REDIS_TIMEOUT_SECONDS):
                 version = await self._redis.get(CACHE_VERSION_KEY)
@@ -83,14 +88,27 @@ class ListingPageCache:
                 if version is not None:
                     key = listing_cache_key(filters, int(version))
                     cached = await self._redis.get(key)
-                    if cached is not None:
-                        return cached
         except (RedisError, ValueError, TimeoutError) as exc:
-            key = None
             self._warn_about_cache_failure(exc)
+            return await load()
+
+        if cached is not None:
+            if await self._has_pending_invalidation():
+                return await load()
+
+            try:
+                async with asyncio.timeout(CACHE_REDIS_TIMEOUT_SECONDS):
+                    current_version = await self._redis.get(CACHE_VERSION_KEY)
+            except (RedisError, TimeoutError) as exc:
+                self._warn_about_cache_failure(exc)
+            else:
+                if current_version == version:
+                    return cached
+
+            return await load()
 
         body = await load()
-        if key is not None:
+        if key is not None and len(body.encode("utf-8")) <= CACHE_MAX_ENTRY_BYTES:
             try:
                 async with asyncio.timeout(CACHE_REDIS_TIMEOUT_SECONDS):
                     await self._redis.set(key, body, ex=self._ttl_seconds)
