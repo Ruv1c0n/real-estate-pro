@@ -20,11 +20,14 @@ import (
 
 // fakeAPI записывает отправленные сообщения вместо реального Telegram.
 type fakeAPI struct {
-	mu              sync.Mutex
-	sent            []string
-	keyboards       []*telegram.InlineKeyboardMarkup
-	answeredQueries []string
+	mu        sync.Mutex
+	sent      []string
+	keyboards []*telegram.InlineKeyboardMarkup
+	answers   []callbackAnswer
 }
+
+// callbackAnswer — ответ бота на нажатие кнопки (answerCallbackQuery).
+type callbackAnswer struct{ id, text string }
 
 func (f *fakeAPI) SendMessage(_ context.Context, _ int64, text string) error {
 	f.mu.Lock()
@@ -42,10 +45,10 @@ func (f *fakeAPI) SendMessageWithKeyboard(_ context.Context, _ int64, text strin
 	return nil
 }
 
-func (f *fakeAPI) AnswerCallbackQuery(_ context.Context, callbackQueryID, _ string) error {
+func (f *fakeAPI) AnswerCallbackQuery(_ context.Context, callbackQueryID, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.answeredQueries = append(f.answeredQueries, callbackQueryID)
+	f.answers = append(f.answers, callbackAnswer{id: callbackQueryID, text: text})
 	return nil
 }
 
@@ -69,6 +72,24 @@ func (f *fakeAPI) lastKeyboard() *telegram.InlineKeyboardMarkup {
 		return nil
 	}
 	return f.keyboards[len(f.keyboards)-1]
+}
+
+// messages — копия всех отправленных сообщений.
+func (f *fakeAPI) messages() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.sent...)
+}
+
+// callbackTexts — тексты ответов на нажатия кнопок в порядке поступления.
+func (f *fakeAPI) callbackTexts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	texts := make([]string, len(f.answers))
+	for i, answer := range f.answers {
+		texts[i] = answer.text
+	}
+	return texts
 }
 
 // stubValidator подменяет справочники Core API.
@@ -235,6 +256,30 @@ func TestStartEnsuresUser(t *testing.T) {
 	b.handle(context.Background(), 10, "/start")
 	if strings.Contains(api.last(), "Не получилось") {
 		t.Errorf("повторный /start не должен падать: %q", api.last())
+	}
+}
+
+// TestMenuShowsMainMenuWithoutRegistering — /menu открывает главное меню без
+// повторной регистрации: EnsureUser вызывает только /start.
+func TestMenuShowsMainMenuWithoutRegistering(t *testing.T) {
+	api := &fakeAPI{}
+	rec := &recordingStore{Store: store.NewMemory()}
+	b := New(api, rec, stubValidator{})
+
+	b.handle(context.Background(), 10, "/menu")
+
+	if len(rec.ensured) != 0 {
+		t.Errorf("EnsureUser вызван %v, want nil: /menu не регистрирует пользователя", rec.ensured)
+	}
+	if api.last() != helpText || !hasCallback(api.lastKeyboard(), "sub:new") || !hasCallback(api.lastKeyboard(), "sub:list") {
+		t.Errorf("/menu: %q %+v", api.last(), api.lastKeyboard())
+	}
+
+	// Как и любая другая команда, /menu сбрасывает незавершённый мастер.
+	b.handle(context.Background(), 10, "/subscribe")
+	b.handle(context.Background(), 10, "/menu")
+	if _, ok := b.getWizard(10); ok {
+		t.Error("/menu не сбросил черновик мастера")
 	}
 }
 

@@ -60,10 +60,18 @@ type Update struct {
 
 type Message struct {
 	Text string `json:"text"`
-	Chat struct {
-		ID int64 `json:"id"`
-	} `json:"chat"`
+	Chat Chat   `json:"chat"`
 }
+
+// Chat — диалог, в который пришло сообщение или нажатие кнопки.
+type Chat struct {
+	ID   int64  `json:"id"`
+	Type string `json:"type"`
+}
+
+// ChatPrivate — type личного чата (Bot API: private, group, supergroup,
+// channel). Бот персональный: подписки привязаны к chat_id пользователя.
+const ChatPrivate = "private"
 
 type CallbackQuery struct {
 	ID      string   `json:"id"`

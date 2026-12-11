@@ -141,14 +141,22 @@ func TestGetUpdatesReceivesCallbackQuery(t *testing.T) {
 		if len(payload.AllowedUpdates) != 2 || payload.AllowedUpdates[0] != "message" || payload.AllowedUpdates[1] != "callback_query" {
 			t.Errorf("allowed_updates = %v", payload.AllowedUpdates)
 		}
-		_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":7,"callback_query":{"id":"query-1","data":"sub:list","message":{"text":"Меню","chat":{"id":10}}}}]}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":[{"update_id":7,"callback_query":{"id":"query-1","data":"sub:list","message":{"text":"Меню","chat":{"id":10,"type":"private"}}}},{"update_id":8,"message":{"text":"/start","chat":{"id":-10020,"type":"supergroup"}}}]}`))
 	})
 
 	updates, err := c.GetUpdates(context.Background(), 3)
 	if err != nil {
 		t.Fatalf("GetUpdates: %v", err)
 	}
-	if len(updates) != 1 || updates[0].CallbackQuery == nil || updates[0].CallbackQuery.Data != "sub:list" || updates[0].CallbackQuery.Message.Chat.ID != 10 {
+	if len(updates) != 2 || updates[0].CallbackQuery == nil || updates[0].CallbackQuery.Data != "sub:list" || updates[0].CallbackQuery.Message.Chat.ID != 10 {
 		t.Fatalf("updates = %+v", updates)
+	}
+	// По типу чата бот решает, можно ли менять подписки (он персональный) —
+	// поле обязано разбираться для сообщений и для нажатых кнопок.
+	if got := updates[0].CallbackQuery.Message.Chat.Type; got != "private" {
+		t.Errorf("тип чата нажатой кнопки = %q, want private", got)
+	}
+	if got := updates[1].Message.Chat.Type; got != "supergroup" {
+		t.Errorf("тип чата сообщения = %q, want supergroup", got)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +27,13 @@ const (
 	wizardTTL              = 30 * time.Minute
 )
 
+// subscriptionWizard — черновик подписки, который пользователь заполняет по
+// шагам. id — случайный номер черновика, version растёт с каждым переходом на
+// шаг: вместе они идентифицируют сообщение, для которого была показана
+// клавиатура (см. callback).
 type subscriptionWizard struct {
+	id        int64
+	version   int64
 	step      wizardStep
 	draft     model.Subscription
 	updatedAt time.Time
@@ -62,52 +70,62 @@ func subscriptionActionsKeyboard() *telegram.InlineKeyboardMarkup {
 	)
 }
 
-func cancelRow() []telegram.InlineKeyboardButton {
-	return []telegram.InlineKeyboardButton{inlineButton("Отмена", "wiz:cancel")}
-}
-
-func backCancelRow() []telegram.InlineKeyboardButton {
-	return []telegram.InlineKeyboardButton{inlineButton("Назад", "wiz:back"), inlineButton("Отмена", "wiz:cancel")}
+// callback собирает callback_data кнопки мастера: действие привязано к
+// черновику и версии шага, для которых показана клавиатура. Кнопка из старого
+// сообщения (черновик уже отменён или заменён, мастер ушёл с шага) не должна
+// менять текущий черновик, поэтому привязка сверяется в handleWizardCallback
+// до изменения состояния.
+func (w subscriptionWizard) callback(action string) string {
+	return fmt.Sprintf("wiz:%d:%d:%s", w.id, w.version, action)
 }
 
 func wizardKeyboard(w subscriptionWizard) *telegram.InlineKeyboardMarkup {
+	button := func(text, action string) telegram.InlineKeyboardButton {
+		return inlineButton(text, w.callback(action))
+	}
+	cancelRow := func() []telegram.InlineKeyboardButton {
+		return []telegram.InlineKeyboardButton{button("Отмена", "cancel")}
+	}
+	backCancelRow := func() []telegram.InlineKeyboardButton {
+		return []telegram.InlineKeyboardButton{button("Назад", "back"), button("Отмена", "cancel")}
+	}
 	switch w.step {
 	case stepDeal:
 		return inlineKeyboard(
-			[]telegram.InlineKeyboardButton{inlineButton("Аренда", "wiz:deal:rent"), inlineButton("Покупка", "wiz:deal:sale")},
-			[]telegram.InlineKeyboardButton{inlineButton("Любой вариант", "wiz:deal:any")},
+			[]telegram.InlineKeyboardButton{button("Аренда", "deal:rent"), button("Покупка", "deal:sale")},
+			[]telegram.InlineKeyboardButton{button("Любой вариант", "deal:any")},
 			cancelRow(),
 		)
 	case stepCity:
 		return inlineKeyboard(
-			[]telegram.InlineKeyboardButton{inlineButton("Пропустить", "wiz:city:skip")},
+			[]telegram.InlineKeyboardButton{button("Пропустить", "city:skip")},
 			backCancelRow(),
 		)
 	case stepRooms:
 		return inlineKeyboard(
-			[]telegram.InlineKeyboardButton{inlineButton("Студия", "wiz:rooms:0"), inlineButton("1", "wiz:rooms:1"), inlineButton("2", "wiz:rooms:2")},
-			[]telegram.InlineKeyboardButton{inlineButton("3", "wiz:rooms:3"), inlineButton("4", "wiz:rooms:4"), inlineButton("Любое", "wiz:rooms:any")},
+			[]telegram.InlineKeyboardButton{button("Студия", "rooms:0"), button("1", "rooms:1"), button("2", "rooms:2")},
+			[]telegram.InlineKeyboardButton{button("3", "rooms:3"), button("4", "rooms:4"), button("Любое", "rooms:any")},
 			backCancelRow(),
 		)
 	case stepPrice:
 		presets := pricePresets(w.draft.DealType)
 		rows := make([][]telegram.InlineKeyboardButton, 0, 4)
 		for i := 0; i < len(presets); i += 2 {
-			row := []telegram.InlineKeyboardButton{inlineButton(presets[i].label, priceCallback(presets[i]))}
+			row := []telegram.InlineKeyboardButton{button(presets[i].label, priceAction(presets[i]))}
 			if i+1 < len(presets) {
-				row = append(row, inlineButton(presets[i+1].label, priceCallback(presets[i+1])))
+				row = append(row, button(presets[i+1].label, priceAction(presets[i+1])))
 			}
 			rows = append(rows, row)
 		}
 		rows = append(rows,
-			[]telegram.InlineKeyboardButton{inlineButton("Любой бюджет", "wiz:price:any")},
+			[]telegram.InlineKeyboardButton{button("Любой бюджет", "price:any")},
 			backCancelRow(),
 		)
 		return inlineKeyboard(rows...)
 	case stepConfirm:
 		return inlineKeyboard(
-			[]telegram.InlineKeyboardButton{inlineButton("Подтвердить", "wiz:confirm")},
-			[]telegram.InlineKeyboardButton{inlineButton("Заполнить заново", "wiz:restart")},
+			[]telegram.InlineKeyboardButton{button("Подтвердить", "confirm")},
+			[]telegram.InlineKeyboardButton{button("Заполнить заново", "restart")},
 			backCancelRow(),
 		)
 	default:
@@ -137,8 +155,8 @@ func pricePresets(dealType string) []pricePreset {
 	}
 }
 
-func priceCallback(p pricePreset) string {
-	return fmt.Sprintf("wiz:price:%d:%d", p.min, p.max)
+func priceAction(p pricePreset) string {
+	return fmt.Sprintf("price:%d:%d", p.min, p.max)
 }
 
 func wizardPrompt(w subscriptionWizard) string {
@@ -177,19 +195,20 @@ func (b *Bot) startWizard(ctx context.Context, chatID int64) {
 		b.sendKeyboard(ctx, chatID, fmt.Sprintf("У вас уже %d подписок — это максимум. Удалите лишнюю перед созданием новой.", MaxSubscriptionsPerUser), subscriptionActionsKeyboard())
 		return
 	}
-	w := subscriptionWizard{step: stepDeal, updatedAt: time.Now()}
-	b.putWizard(chatID, w)
-	b.showWizard(ctx, chatID, w, "")
+	b.showWizard(ctx, chatID, b.newWizard(chatID), "")
 }
 
-func (b *Bot) putWizard(chatID int64, w subscriptionWizard) {
-	w.updatedAt = time.Now()
+// newWizard заменяет черновик chatID новым пустым (первый шаг). Номер черновика
+// случайный: кнопки в старых сообщениях переживают отмену мастера и перезапуск
+// сервиса, а состояние мастера — нет, поэтому номер не должен повторяться
+// ни в этом процессе, ни в следующем. Секретом номер не является — нажатие
+// приходит только из чата, которому была показана кнопка.
+func (b *Bot) newWizard(chatID int64) subscriptionWizard {
 	b.wizardMu.Lock()
-	if b.wizards == nil {
-		b.wizards = make(map[int64]*subscriptionWizard)
-	}
-	b.wizards[chatID] = &w
-	b.wizardMu.Unlock()
+	defer b.wizardMu.Unlock()
+	w := &subscriptionWizard{id: rand.Int64N(math.MaxInt64) + 1, version: 1, step: stepDeal, updatedAt: time.Now()}
+	b.wizards[chatID] = w
+	return *w
 }
 
 func (b *Bot) getWizard(chatID int64) (subscriptionWizard, bool) {
@@ -206,7 +225,26 @@ func (b *Bot) getWizard(chatID int64) (subscriptionWizard, bool) {
 	return *w, true
 }
 
-func (b *Bot) updateWizard(chatID int64, expected wizardStep, update func(*subscriptionWizard)) (subscriptionWizard, bool) {
+// currentWizard — черновик chatID, к которому относится нажатая кнопка, и её
+// действие: у кнопки тот же номер черновика и та же версия шага. ok=false —
+// кнопка устарела или прислана в прежнем формате, без привязки; состояние она
+// не меняет.
+func (b *Bot) currentWizard(chatID int64, data string) (subscriptionWizard, wizardCallback, bool) {
+	a, ok := parseWizardCallback(data)
+	if !ok {
+		return subscriptionWizard{}, wizardCallback{}, false
+	}
+	w, ok := b.getWizard(chatID)
+	if !ok || w.id != a.draftID || w.version != a.version {
+		return subscriptionWizard{}, wizardCallback{}, false
+	}
+	return w, a, true
+}
+
+// updateWizard применяет update к черновику chatID, если это тот же черновик
+// (draftID) на той же версии шага (version), и переводит черновик на новую
+// версию. Иначе ничего не меняет.
+func (b *Bot) updateWizard(chatID, draftID, version int64, update func(*subscriptionWizard)) (subscriptionWizard, bool) {
 	b.wizardMu.Lock()
 	defer b.wizardMu.Unlock()
 	w, ok := b.wizards[chatID]
@@ -217,10 +255,11 @@ func (b *Bot) updateWizard(chatID int64, expected wizardStep, update func(*subsc
 		delete(b.wizards, chatID)
 		return subscriptionWizard{}, false
 	}
-	if w.step != expected {
+	if w.id != draftID || w.version != version {
 		return subscriptionWizard{}, false
 	}
 	update(w)
+	w.version++
 	w.updatedAt = time.Now()
 	return *w, true
 }
@@ -231,6 +270,20 @@ func (b *Bot) clearWizard(chatID int64) {
 	b.wizardMu.Unlock()
 }
 
+// dropWizard удаляет черновик chatID, только если это черновик draftID:
+// завершение мастера по кнопке отменяет именно тот черновик, к которому
+// кнопка привязана, а не любой текущий.
+func (b *Bot) dropWizard(chatID, draftID int64) {
+	b.wizardMu.Lock()
+	if w := b.wizards[chatID]; w != nil && w.id == draftID {
+		delete(b.wizards, chatID)
+	}
+	b.wizardMu.Unlock()
+}
+
+// resumeWizard отвечает на нажатие, не относящееся к текущему шагу черновика:
+// показывает, на каком шаге мастер сейчас. Если черновика нет — предлагает
+// начать заново.
 func (b *Bot) resumeWizard(ctx context.Context, chatID int64) {
 	w, ok := b.getWizard(chatID)
 	if !ok {
@@ -238,7 +291,7 @@ func (b *Bot) resumeWizard(ctx context.Context, chatID int64) {
 		b.sendKeyboard(ctx, chatID, "Создание подписки не активно. Начните заново.", mainMenuKeyboard())
 		return
 	}
-	b.showWizard(ctx, chatID, w, "Этот шаг уже не актуален. Продолжите с текущего шага.")
+	b.showWizard(ctx, chatID, w, "Кнопка из старого сообщения уже не действует. Продолжите с текущего шага.")
 }
 
 func (b *Bot) handleWizardText(ctx context.Context, chatID int64, text string) {
@@ -254,7 +307,7 @@ func (b *Bot) handleWizardText(ctx context.Context, chatID int64, text string) {
 			b.showWizard(ctx, chatID, w, "Название города не должно быть пустым.")
 			return
 		}
-		updated, ok := b.updateWizard(chatID, stepCity, func(w *subscriptionWizard) {
+		updated, ok := b.updateWizard(chatID, w.id, w.version, func(w *subscriptionWizard) {
 			w.draft.City = city
 			w.draft.Country = ""
 			w.step = stepRooms
@@ -270,7 +323,7 @@ func (b *Bot) handleWizardText(ctx context.Context, chatID int64, text string) {
 			b.showWizard(ctx, chatID, w, err.Error())
 			return
 		}
-		updated, ok := b.updateWizard(chatID, stepPrice, func(w *subscriptionWizard) {
+		updated, ok := b.updateWizard(chatID, w.id, w.version, func(w *subscriptionWizard) {
 			w.draft.MinPriceUSD = minPrice
 			w.draft.MaxPriceUSD = maxPrice
 			w.step = stepConfirm
@@ -342,15 +395,30 @@ func positivePrice(value string) (int64, error) {
 	return n, nil
 }
 
-func (b *Bot) handleCallback(ctx context.Context, query telegram.CallbackQuery) {
-	if query.ID != "" {
-		if err := b.api.AnswerCallbackQuery(ctx, query.ID, ""); err != nil {
-			log.Printf("telegram answer callback %s: %v", query.ID, err)
-		}
-	}
-	if query.Message == nil {
+// answerCallback закрывает нажатие кнопки; text — всплывающая подсказка
+// пользователю (пустой текст только снимает «часики» на кнопке).
+func (b *Bot) answerCallback(ctx context.Context, id, text string) {
+	if id == "" {
 		return
 	}
+	if err := b.api.AnswerCallbackQuery(ctx, id, text); err != nil {
+		log.Printf("telegram answer callback %s: %v", id, err)
+	}
+}
+
+// handleCallback обрабатывает нажатие inline-кнопки. Как и команды, кнопки
+// меняют подписки и черновик мастера, поэтому работают только в личном чате:
+// нажатие в группе закрывается подсказкой, состояние не меняется.
+func (b *Bot) handleCallback(ctx context.Context, query telegram.CallbackQuery) {
+	if query.Message == nil {
+		b.answerCallback(ctx, query.ID, "")
+		return
+	}
+	if query.Message.Chat.Type != telegram.ChatPrivate {
+		b.answerCallback(ctx, query.ID, msgNonPrivateChat)
+		return
+	}
+	b.answerCallback(ctx, query.ID, "")
 	chatID := query.Message.Chat.ID
 	data := query.Data
 
@@ -403,180 +471,226 @@ func callbackSubscriptionID(data, prefix string) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
-func (b *Bot) handleWizardCallback(ctx context.Context, chatID int64, data string) {
-	if data == "wiz:cancel" {
-		b.clearWizard(chatID)
-		b.sendKeyboard(ctx, chatID, "Создание подписки отменено.", mainMenuKeyboard())
-		return
-	}
-	if data == "wiz:restart" {
-		w := subscriptionWizard{step: stepDeal}
-		b.putWizard(chatID, w)
-		b.showWizard(ctx, chatID, w, "")
-		return
-	}
-	if data == "wiz:back" {
-		w, ok := b.getWizard(chatID)
-		if !ok {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		previous := map[wizardStep]wizardStep{
-			stepCity: stepDeal, stepRooms: stepCity, stepPrice: stepRooms, stepConfirm: stepPrice,
-		}[w.step]
-		if previous == "" {
-			b.showWizard(ctx, chatID, w, "Это первый шаг.")
-			return
-		}
-		updated, ok := b.updateWizard(chatID, w.step, func(w *subscriptionWizard) { w.step = previous })
-		if !ok {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		b.showWizard(ctx, chatID, updated, "")
-		return
-	}
-	if data == "wiz:confirm" {
-		b.confirmWizard(ctx, chatID)
-		return
-	}
-
-	if value, ok := strings.CutPrefix(data, "wiz:deal:"); ok {
-		dealType := ""
-		switch value {
-		case "rent":
-			dealType = model.DealRent
-		case "sale":
-			dealType = model.DealSale
-		case "any":
-		default:
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		updated, ok := b.updateWizard(chatID, stepDeal, func(w *subscriptionWizard) {
-			w.draft.DealType = dealType
-			w.step = stepCity
-		})
-		if !ok {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		b.showWizard(ctx, chatID, updated, "")
-		return
-	}
-
-	if data == "wiz:city:skip" {
-		updated, ok := b.updateWizard(chatID, stepCity, func(w *subscriptionWizard) {
-			w.draft.Country = ""
-			w.draft.City = ""
-			w.step = stepRooms
-		})
-		if !ok {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		b.showWizard(ctx, chatID, updated, "")
-		return
-	}
-
-	if value, ok := strings.CutPrefix(data, "wiz:rooms:"); ok {
-		var rooms *int
-		if value != "any" {
-			n, err := strconv.Atoi(value)
-			if err != nil || n < 0 || n > 4 {
-				b.resumeWizard(ctx, chatID)
-				return
-			}
-			rooms = model.IntPtr(n)
-		}
-		updated, ok := b.updateWizard(chatID, stepRooms, func(w *subscriptionWizard) {
-			w.draft.Rooms = rooms
-			w.step = stepPrice
-		})
-		if !ok {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		b.showWizard(ctx, chatID, updated, "")
-		return
-	}
-
-	if data == "wiz:price:any" {
-		updated, ok := b.updateWizard(chatID, stepPrice, func(w *subscriptionWizard) {
-			w.draft.MinPriceUSD = nil
-			w.draft.MaxPriceUSD = nil
-			w.step = stepConfirm
-		})
-		if !ok {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		b.showWizard(ctx, chatID, updated, "")
-		return
-	}
-
-	if value, ok := strings.CutPrefix(data, "wiz:price:"); ok {
-		parts := strings.Split(value, ":")
-		if len(parts) != 2 {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		minPrice, minErr := strconv.ParseInt(parts[0], 10, 64)
-		maxPrice, maxErr := strconv.ParseInt(parts[1], 10, 64)
-		if minErr != nil || maxErr != nil || minPrice < 0 || maxPrice < 0 || minPrice > 0 && maxPrice > 0 && minPrice > maxPrice || minPrice == 0 && maxPrice == 0 {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		updated, ok := b.updateWizard(chatID, stepPrice, func(w *subscriptionWizard) {
-			w.draft.MinPriceUSD = nil
-			w.draft.MaxPriceUSD = nil
-			if minPrice > 0 {
-				w.draft.MinPriceUSD = model.Int64Ptr(minPrice)
-			}
-			if maxPrice > 0 {
-				w.draft.MaxPriceUSD = model.Int64Ptr(maxPrice)
-			}
-			w.step = stepConfirm
-		})
-		if !ok {
-			b.resumeWizard(ctx, chatID)
-			return
-		}
-		b.showWizard(ctx, chatID, updated, "")
-		return
-	}
-
-	b.resumeWizard(ctx, chatID)
+// wizardCallback — разобранный callback_data кнопки мастера:
+// wiz:<номер черновика>:<версия шага>:<действие>.
+type wizardCallback struct {
+	draftID, version int64
+	action           string
 }
 
-func (b *Bot) confirmWizard(ctx context.Context, chatID int64) {
-	w, ok := b.getWizard(chatID)
-	if !ok || w.step != stepConfirm {
+func parseWizardCallback(data string) (wizardCallback, bool) {
+	rest, ok := strings.CutPrefix(data, "wiz:")
+	if !ok {
+		return wizardCallback{}, false
+	}
+	id, rest, ok := strings.Cut(rest, ":")
+	if !ok {
+		return wizardCallback{}, false
+	}
+	version, action, ok := strings.Cut(rest, ":")
+	if !ok || action == "" {
+		return wizardCallback{}, false
+	}
+	draftID, idErr := strconv.ParseInt(id, 10, 64)
+	ver, versionErr := strconv.ParseInt(version, 10, 64)
+	if idErr != nil || versionErr != nil || draftID <= 0 || ver <= 0 {
+		return wizardCallback{}, false
+	}
+	return wizardCallback{draftID: draftID, version: ver, action: action}, true
+}
+
+// handleWizardCallback обрабатывает нажатие кнопки мастера. Кнопка относится
+// к конкретному черновику и версии шага (subscriptionWizard.callback), поэтому
+// если текущий черновик другой или уже ушёл с этого шага, состояние не
+// меняется, а пользователь получает текущий шаг.
+func (b *Bot) handleWizardCallback(ctx context.Context, chatID int64, data string) {
+	w, a, ok := b.currentWizard(chatID, data)
+	if !ok {
 		b.resumeWizard(ctx, chatID)
 		return
 	}
+	switch a.action {
+	case "cancel":
+		b.dropWizard(chatID, w.id)
+		b.sendKeyboard(ctx, chatID, "Создание подписки отменено.", mainMenuKeyboard())
+	case "back":
+		b.stepBack(ctx, chatID, w)
+	case "restart":
+		b.showWizard(ctx, chatID, b.newWizard(chatID), "")
+	default:
+		b.chooseWizardOption(ctx, chatID, w, a.action)
+	}
+}
+
+// wizardPrev — шаг, на который ведёт «Назад»; для первого шага записи нет.
+var wizardPrev = map[wizardStep]wizardStep{
+	stepCity: stepDeal, stepRooms: stepCity, stepPrice: stepRooms, stepConfirm: stepPrice,
+}
+
+func (b *Bot) stepBack(ctx context.Context, chatID int64, w subscriptionWizard) {
+	previous, ok := wizardPrev[w.step]
+	if !ok {
+		b.showWizard(ctx, chatID, w, "Это первый шаг.")
+		return
+	}
+	updated, ok := b.updateWizard(chatID, w.id, w.version, func(w *subscriptionWizard) { w.step = previous })
+	if !ok {
+		b.resumeWizard(ctx, chatID)
+		return
+	}
+	b.showWizard(ctx, chatID, updated, "")
+}
+
+// chooseWizardOption применяет выбор на текущем шаге черновика w и показывает
+// следующий шаг. Действие обязано соответствовать шагу: «Назад» возвращает
+// черновик на прежний шаг с новой версией, и кнопки из прежнего сообщения
+// этого шага больше не действуют.
+func (b *Bot) chooseWizardOption(ctx context.Context, chatID int64, w subscriptionWizard, action string) {
+	var update func(*subscriptionWizard)
+	switch w.step {
+	case stepDeal:
+		dealType, ok := dealChoice(action)
+		if !ok {
+			b.resumeWizard(ctx, chatID)
+			return
+		}
+		update = func(w *subscriptionWizard) {
+			w.draft.DealType = dealType
+			w.step = stepCity
+		}
+	case stepCity:
+		if action != "city:skip" {
+			b.resumeWizard(ctx, chatID)
+			return
+		}
+		update = func(w *subscriptionWizard) {
+			w.draft.Country = ""
+			w.draft.City = ""
+			w.step = stepRooms
+		}
+	case stepRooms:
+		rooms, ok := roomsChoice(action)
+		if !ok {
+			b.resumeWizard(ctx, chatID)
+			return
+		}
+		update = func(w *subscriptionWizard) {
+			w.draft.Rooms = rooms
+			w.step = stepPrice
+		}
+	case stepPrice:
+		minPrice, maxPrice, ok := priceChoice(action)
+		if !ok {
+			b.resumeWizard(ctx, chatID)
+			return
+		}
+		update = func(w *subscriptionWizard) {
+			w.draft.MinPriceUSD = minPrice
+			w.draft.MaxPriceUSD = maxPrice
+			w.step = stepConfirm
+		}
+	default:
+		if action != "confirm" {
+			b.resumeWizard(ctx, chatID)
+			return
+		}
+		b.confirmWizard(ctx, chatID, w)
+		return
+	}
+	updated, ok := b.updateWizard(chatID, w.id, w.version, update)
+	if !ok {
+		b.resumeWizard(ctx, chatID)
+		return
+	}
+	b.showWizard(ctx, chatID, updated, "")
+}
+
+// dealChoice: deal:rent / deal:sale / deal:any → тип сделки черновика.
+func dealChoice(action string) (string, bool) {
+	switch action {
+	case "deal:rent":
+		return model.DealRent, true
+	case "deal:sale":
+		return model.DealSale, true
+	case "deal:any":
+		return "", true
+	}
+	return "", false
+}
+
+// roomsChoice: rooms:<0..4> / rooms:any → комнатность черновика.
+func roomsChoice(action string) (*int, bool) {
+	value, ok := strings.CutPrefix(action, "rooms:")
+	if !ok {
+		return nil, false
+	}
+	if value == "any" {
+		return nil, true
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 0 || n > 4 {
+		return nil, false
+	}
+	return model.IntPtr(n), true
+}
+
+// priceChoice: price:<min>:<max> / price:any → бюджет черновика. Ноль в
+// действии — границы нет; хотя бы одна граница нужна, и min ≤ max.
+func priceChoice(action string) (*int64, *int64, bool) {
+	if action == "price:any" {
+		return nil, nil, true
+	}
+	value, ok := strings.CutPrefix(action, "price:")
+	if !ok {
+		return nil, nil, false
+	}
+	minValue, maxValue, ok := strings.Cut(value, ":")
+	if !ok {
+		return nil, nil, false
+	}
+	minPrice, minErr := strconv.ParseInt(minValue, 10, 64)
+	maxPrice, maxErr := strconv.ParseInt(maxValue, 10, 64)
+	if minErr != nil || maxErr != nil || minPrice < 0 || maxPrice < 0 || minPrice > 0 && maxPrice > 0 && minPrice > maxPrice || minPrice == 0 && maxPrice == 0 {
+		return nil, nil, false
+	}
+	var minPricePtr, maxPricePtr *int64
+	if minPrice > 0 {
+		minPricePtr = model.Int64Ptr(minPrice)
+	}
+	if maxPrice > 0 {
+		maxPricePtr = model.Int64Ptr(maxPrice)
+	}
+	return minPricePtr, maxPricePtr, true
+}
+
+// confirmWizard создаёт подписку из черновика w, подтверждённого пользователем.
+func (b *Bot) confirmWizard(ctx context.Context, chatID int64, w subscriptionWizard) {
 	if Describe(w.draft) == "" {
-		updated, _ := b.updateWizard(chatID, stepConfirm, func(w *subscriptionWizard) { w.step = stepDeal })
+		updated, ok := b.updateWizard(chatID, w.id, w.version, func(w *subscriptionWizard) { w.step = stepDeal })
+		if !ok {
+			b.resumeWizard(ctx, chatID)
+			return
+		}
 		b.showWizard(ctx, chatID, updated, "Нужен хотя бы один фильтр. Выберите тип сделки или заполните следующие шаги.")
 		return
 	}
 	reply, failure := b.createSubscription(ctx, chatID, w.draft)
 	switch failure {
 	case createValidation:
-		updated, ok := b.updateWizard(chatID, stepConfirm, func(w *subscriptionWizard) { w.step = stepCity })
+		updated, ok := b.updateWizard(chatID, w.id, w.version, func(w *subscriptionWizard) { w.step = stepCity })
 		if !ok {
 			b.resumeWizard(ctx, chatID)
 			return
 		}
 		b.showWizard(ctx, chatID, updated, reply+"\nУкажите другой город.")
 	case createLimit:
-		b.clearWizard(chatID)
+		b.dropWizard(chatID, w.id)
 		listText, keyboard := b.listView(ctx, chatID)
 		b.sendKeyboard(ctx, chatID, reply+"\n\n"+listText, keyboard)
 	case createUnavailable:
 		b.showWizard(ctx, chatID, w, reply+"\nЧерновик сохранён — можно повторить попытку.")
 	case createOK:
-		b.clearWizard(chatID)
+		b.dropWizard(chatID, w.id)
 		b.sendKeyboard(ctx, chatID, reply, subscriptionActionsKeyboard())
 	}
 }
