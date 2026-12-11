@@ -3,8 +3,17 @@ from __future__ import annotations
 import hmac
 from typing import Literal
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    AnyHttpUrl,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_HTTP_URL_ADAPTER = TypeAdapter(AnyHttpUrl)
 
 
 class Settings(BaseSettings):
@@ -45,6 +54,12 @@ class Settings(BaseSettings):
         ge=0.5,
         le=30.0,
         alias="COLLECTOR_CONNECT_TIMEOUT_SEC",
+    )
+    health_timeout_sec: float = Field(
+        default=2.0,
+        ge=0.2,
+        le=10.0,
+        alias="COLLECTOR_HEALTH_TIMEOUT_SEC",
     )
     rate_limit_rps: float = Field(
         default=10.0,
@@ -133,11 +148,12 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_http_url(cls, value: object) -> object:
         if value is None:
-            return None
-        raw = str(value).strip()
-        if not raw.startswith(("http://", "https://")):
-            raise ValueError("URL должен начинаться с http:// или https://")
-        return raw.rstrip("/")
+            return None  # source_api_url необязателен
+        raw = value.strip() if isinstance(value, str) else value
+        validated = _HTTP_URL_ADAPTER.validate_python(raw)
+        if not validated.host:
+            raise ValueError("URL должен содержать хост")
+        return str(validated).rstrip("/")
 
     @field_validator("mock_publish_mode", mode="before")
     @classmethod

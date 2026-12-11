@@ -142,3 +142,9 @@ class InMemoryListingStore:
                 self._next_unpublished += 1
 
             return True
+
+    async def has_pending_cache_invalidation(self) -> bool:
+        return False
+
+    async def invalidate_next(self, invalidate: Callable[[], Awaitable[None]]) -> bool:
+        return False

@@ -12,6 +12,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "REDIS_URL",
         "COLLECTOR_HTTP_TIMEOUT_SEC",
         "COLLECTOR_CONNECT_TIMEOUT_SEC",
+        "COLLECTOR_HEALTH_TIMEOUT_SEC",
         "COLLECTOR_RATE_LIMIT_RPS",
         "COLLECTOR_RATE_LIMIT_BURST",
         "COLLECTOR_HTTP_MAX_RETRIES",
@@ -37,6 +38,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cfg.collect_interval_sec == 900
     assert cfg.request_timeout_sec == 5.0
     assert cfg.connect_timeout_sec == 3.0
+    assert cfg.health_timeout_sec == 2.0
     assert cfg.rate_limit_rps == 10.0
     assert cfg.rate_limit_burst == 10
     assert cfg.http_max_retries == 2
@@ -105,7 +107,11 @@ def test_settings_fail_fast_on_invalid_values(
         ("COLLECTOR_RATE_LIMIT_RPS", "-1"),
         ("COLLECTOR_RATE_LIMIT_BURST", "0"),
         ("COLLECTOR_HTTP_TIMEOUT_SEC", "0.1"),
+        ("COLLECTOR_HEALTH_TIMEOUT_SEC", "0.1"),
         ("CORE_API_URL", "ftp://core-api:8000"),
+        ("CORE_API_URL", "https://"),
+        ("CORE_API_URL", "http://"),
+        ("MOCK_SOURCE_URL", "https://"),
         ("MOCK_STREAM_MIN_SEC", "40"),
     ]
     for env_key, env_val in bad_cases:

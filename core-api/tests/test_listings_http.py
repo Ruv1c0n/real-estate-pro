@@ -7,6 +7,7 @@ from threading import Event
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from app.config import Settings
 from app.in_memory_listing_store import InMemoryListingStore
 from app.listing_cache import listing_cache_key
 from app.listing_filters import ListingFilters
@@ -305,19 +306,21 @@ def test_listings_cache_hit_keeps_exact_json(
     monkeypatch.setattr(app.state.listing_store, "search", search)
 
     assert client.post(URL, json=payload).status_code == 201
+
     redis_client.get.side_effect = ["7", None]
     first = client.get(URL)
     assert first.status_code == 200, first.text
 
-    redis_client.get.side_effect = ["7", first.text]
+    redis_client.get.side_effect = ["7", first.text, "7"]
     second = client.get(URL)
     assert second.status_code == 200, second.text
     assert second.content == first.content
+
     items = json.loads(second.content, parse_float=Decimal)["items"]
     assert items[0]["price"] == Decimal("380.25")
 
     search.assert_awaited_once()
-    key = redis_client.get.await_args.args[0]
+    key = listing_cache_key(ListingFilters(), 7)
     redis_client.set.assert_awaited_once_with(key, first.text, ex=600)
 
 
@@ -384,17 +387,20 @@ def test_listings_skip_cache_until_invalidation_is_processed(
     store = app.state.listing_store
     redis_client.get.side_effect = ["7", None]
     stale = client.get(URL)
+    assert stale.status_code == 200, stale.text
     assert stale.json()["total"] == 0
 
     assert client.post(URL, json=payload).status_code == 201
     store.has_pending_cache_invalidation.return_value = True
     redis_client.get.reset_mock()
     redis_client.get.side_effect = ["7", stale.text]
+    redis_client.set.reset_mock()
 
     fresh = client.get(URL)
     assert fresh.status_code == 200, fresh.text
     assert fresh.json()["total"] == 1
-    redis_client.get.assert_not_awaited()
+    redis_client.get.assert_awaited_with(listing_cache_key(ListingFilters(), 7))
+    redis_client.set.assert_not_awaited()
 
     store.has_pending_cache_invalidation.return_value = False
     redis_client.get.side_effect = ["8", None]
@@ -403,5 +409,88 @@ def test_listings_skip_cache_until_invalidation_is_processed(
     key = listing_cache_key(ListingFilters(), 8)
     redis_client.set.assert_awaited_with(key, updated.text, ex=600)
 
-    redis_client.get.side_effect = ["8", updated.text]
+    redis_client.get.side_effect = ["8", updated.text, "8"]
     assert client.get(URL).content == fresh.content
+
+
+def test_listings_cache_miss_skips_pending_invalidation_check(client, redis_client):
+    has_pending = app.state.listing_store.has_pending_cache_invalidation
+    has_pending.reset_mock()
+    redis_client.get.side_effect = ["7", None]
+
+    response = client.get(URL)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 0
+    has_pending.assert_not_awaited()
+
+
+def test_listings_reload_when_cache_version_changes_during_read(
+    client, redis_client, payload
+):
+    redis_client.get.side_effect = ["7", None]
+    stale = client.get(URL)
+    assert stale.status_code == 200, stale.text
+    assert stale.json()["total"] == 0
+
+    assert client.post(URL, json=payload).status_code == 201
+
+    redis_client.get.side_effect = ["7", stale.text, "8"]
+    redis_client.set.reset_mock()
+    response = client.get(URL)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    redis_client.set.assert_not_awaited()
+
+
+@pytest.mark.parametrize("params", [{"page": 11}, {"size": 51}])
+def test_listings_bypasses_cache_outside_cacheable_pagination(
+    client, redis_client, params
+):
+    response = client.get(URL, params=params)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["page"] == params.get("page", 1)
+    assert response.json()["size"] == params.get("size", 20)
+    redis_client.get.assert_not_awaited()
+    redis_client.set.assert_not_awaited()
+
+
+def test_listings_does_not_cache_oversized_response(client, redis_client, monkeypatch):
+    monkeypatch.setattr("app.listing_cache.CACHE_MAX_ENTRY_BYTES", 1)
+    redis_client.get.side_effect = ["7", None]
+
+    response = client.get(URL)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["items"] == []
+    assert redis_client.get.await_count == 2
+    redis_client.set.assert_not_awaited()
+
+
+def test_listings_falls_back_when_cache_version_is_invalid(
+    client, redis_client, payload
+):
+    assert client.post(URL, json=payload).status_code == 201
+    redis_client.get.return_value = "abc"
+
+    response = client.get(URL)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+    redis_client.get.assert_awaited_once_with("cache:version")
+    redis_client.set.assert_not_awaited()
+
+
+def test_listings_cache_uses_configured_ttl(monkeypatch, redis_client, request):
+    monkeypatch.setenv("CORE_API_CACHE_TTL_SECONDS", "37")
+    monkeypatch.setattr("app.main.settings", Settings())
+    redis_client.get.side_effect = ["7", None]
+    client = request.getfixturevalue("client")
+
+    response = client.get(URL)
+
+    assert response.status_code == 200, response.text
+    redis_client.set.assert_awaited_once()
+    assert redis_client.set.await_args.kwargs["ex"] == 37

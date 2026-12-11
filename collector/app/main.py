@@ -83,6 +83,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         base_url=settings.core_api_url,
         timeout_sec=settings.request_timeout_sec,
         connect_timeout_sec=settings.connect_timeout_sec,
+        health_timeout_sec=settings.health_timeout_sec,
         rate_limit_rps=settings.rate_limit_rps,
         rate_limit_burst=settings.rate_limit_burst,
         max_retries=settings.http_max_retries,

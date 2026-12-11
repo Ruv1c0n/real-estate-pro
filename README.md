@@ -16,7 +16,7 @@ My part of the project: the Go notifier (Telegram Bot API, Redis Streams), the T
 
 | Component | Stack / port | Purpose |
 |---|---|---|
-| `core-api` | Python, FastAPI, SQLAlchemy (Alembic planned) / 8000 | Listings, search, reference data, cache, outbox, event publishing |
+| `core-api` | Python, FastAPI, SQLAlchemy, Alembic / 8000 | Listings, search, reference data, cache, outbox, event publishing |
 | `collector` | Python, httpx, Jinja2, HTMX / 8001 | API adapter, mock data, normalization, delivery, web routes |
 | `notifier` | Go, go-redis, Telegram Bot API / 8080 | Users, subscriptions, Streams, delivery jobs and notifications |
 | `postgres` | PostgreSQL / 5432 | Schemas `core` and `notifier` |
@@ -81,11 +81,11 @@ TELEGRAM_BOT_TOKEN=your_token
 ADMIN_KEY=key_for_debug_event
 ```
 
-Without a token, notifier writes matches to stdout. In the current Compose, `MOCK_MODE` is set directly to `true`; the Python mock logic does not exist yet. Adding the variable to `.env` by itself does not change the value hardcoded in Compose.
+Without a token, notifier writes matches to stdout. Compose passes collector settings from `.env` to the container, `MOCK_MODE` included (`true` by default); the Python mock logic does not exist yet.
 
 Once the skeleton is up:
 
-- `http://localhost:8000` — core-api skeleton: `/health`, `/health/live` and `/health/ready` endpoints are served; the listings API and reference data are not implemented yet.
+- `http://localhost:8000` — core-api: `/health`, `/health/live` and `/health/ready` are served, as well as the listings API (POST/GET with filters, PostgreSQL-backed store, outbox publisher), reference data and the Redis listing cache.
 - `http://localhost:8001` — collector placeholder: an HTTP server is running; the real application is not implemented yet.
 - `http://localhost:8080/health` — notifier health check: Redis and Core API reference data availability, delivery mode (telegram/log).
 - `http://localhost:8080/health/ready` — readiness check: 200 only when Redis, Core API reference data and, in db mode, PostgreSQL are available; otherwise 503 with the same JSON body.
@@ -120,9 +120,10 @@ With `.env` filled in, startup is a single `docker compose up --build`.
 | `NOTIFIER_WORKERS` | Worker pool size for the `listings.new` consumer (spec 3.6; default matches the spec — 8) |
 | `NOTIFIER_STREAM_LEN_THRESHOLD` | Soft WARN threshold for `listings.new` stream length (a sign of consumer lag; default 10000); the WARN does not affect delivery and does not trim the stream |
 | `NOTIFIER_STREAM_CLEANUP_INTERVAL` | Period of the safe stream cleanup — only confirmed records behind the min-pending boundary are deleted (spec 4.3; default 5m) |
-| `MOCK_MODE` | `true` by default; still needs to be wired into collector configuration |
+| `COLLECTOR_*` | Collector settings (`COLLECTOR_INTERVAL_SEC`, timeouts, rate limit, retries, `COLLECTOR_LOG_LEVEL`); passed to the container from `.env`, defaults match `collector/README.md`; a junk value fails the startup |
+| `MOCK_MODE` | `true` by default; read by collector from `.env` (demo-mode flag); the mock logic itself is not implemented yet |
 | `MOCK_PUBLISH_MODE` | `batch` by default or `stream`; to be implemented |
-| Admin key | Variable `ADMIN_KEY`, header `X-Admin-Key`; an empty value disables `/debug/event` |
+| Admin key | Variable `ADMIN_KEY`, header `X-Admin-Key`; an empty value disables `/debug/event`. Collector has a separate `COLLECTOR_ADMIN_KEY` for its service routes |
 | API credentials | The set of variables is determined by the chosen method and its authorization |
 
 Default parameters: cache TTL 600 s, collection every 15 minutes, up to five delivery retries after the first attempt with 1–30 s delays, up to 10 subscriptions and 30 notifications per rolling hour per user, eight notifier workers. Data exchange uses UTC; display and scheduling use Europe/Minsk.
