@@ -143,8 +143,31 @@ services:
       - "8001:8001"
     environment:
       CORE_API_URL: http://core-api:8000
+      MOCK_SOURCE_URL: http://mock-avito:8002
       REDIS_URL: redis://redis:6379/0
-      MOCK_MODE: "true"
+      # Настройки collector (таблица — collector/README.md) передаём явно:
+      # файл .env в контейнер не попадает, переменная из .env без строки ниже
+      # молча игнорируется. Дефолты совпадают с collector/app/config.py,
+      # невалидное значение — падение на старте (fail-fast).
+      MOCK_MODE: "${MOCK_MODE:-true}"
+      # Общие с mock-avito: collector получает те же значения режима,
+      # seed и интервалов, что и источник.
+      MOCK_PUBLISH_MODE: "${MOCK_PUBLISH_MODE:-batch}"
+      MOCK_SEED: "${MOCK_SEED:-42}"
+      MOCK_STREAM_MIN_SEC: "${MOCK_STREAM_MIN_SEC:-5}"
+      MOCK_STREAM_MAX_SEC: "${MOCK_STREAM_MAX_SEC:-30}"
+      COLLECTOR_INTERVAL_SEC: "${COLLECTOR_INTERVAL_SEC:-900}"
+      COLLECTOR_HTTP_TIMEOUT_SEC: "${COLLECTOR_HTTP_TIMEOUT_SEC:-5}"
+      COLLECTOR_CONNECT_TIMEOUT_SEC: "${COLLECTOR_CONNECT_TIMEOUT_SEC:-3}"
+      COLLECTOR_HEALTH_TIMEOUT_SEC: "${COLLECTOR_HEALTH_TIMEOUT_SEC:-2}"
+      COLLECTOR_RATE_LIMIT_RPS: "${COLLECTOR_RATE_LIMIT_RPS:-10}"
+      COLLECTOR_RATE_LIMIT_BURST: "${COLLECTOR_RATE_LIMIT_BURST:-10}"
+      COLLECTOR_HTTP_MAX_RETRIES: "${COLLECTOR_HTTP_MAX_RETRIES:-2}"
+      COLLECTOR_RETRY_BACKOFF_SEC: "${COLLECTOR_RETRY_BACKOFF_SEC:-0.25}"
+      COLLECTOR_LOG_LEVEL: "${COLLECTOR_LOG_LEVEL:-INFO}"
+      # Ключ служебных маршрутов collector (X-Admin-Key), отдельный от
+      # ADMIN_KEY notifier. Пустое значение — маршруты выключены (404).
+      COLLECTOR_ADMIN_KEY: "${COLLECTOR_ADMIN_KEY:-}"
     depends_on:
       core-api:
         condition: service_healthy
