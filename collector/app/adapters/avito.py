@@ -31,6 +31,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.adapters.base import AdapterError, ListingAdapter, SourceConfigError
+from app.errors import error_text
 from app.rate_limit import AsyncTokenBucketRateLimiter
 from app.schemas import RawListing
 
@@ -172,7 +173,7 @@ class AvitoApiAdapter(ListingAdapter):
             response.raise_for_status()
             body = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            raise AdapterError(f"источник недоступен: {exc}") from exc
+            raise AdapterError(f"источник недоступен: {error_text(exc)}") from exc
         items = body.get("items") if isinstance(body, dict) else None
         if not isinstance(items, list):
             raise AdapterError("неожиданный формат ответа: нет массива items")
