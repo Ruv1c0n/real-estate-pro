@@ -7,6 +7,6 @@ COPY . .
 # tidy здесь не нужен — go.sum коммичен, зависимости не мутируют при сборке.
 RUN CGO_ENABLED=0 go build -o /notifier .
 
-FROM alpine:3.24
+FROM alpine:3.25
 COPY --from=build /notifier /notifier
 CMD ["/notifier"]
