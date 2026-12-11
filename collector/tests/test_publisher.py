@@ -121,3 +121,18 @@ async def test_network_error_retried():
     assert result is DeliveryResult.CREATED
     assert len(calls) == 2
     assert delays == [1.0]
+
+
+@pytest.mark.anyio
+async def test_network_exhaustion_names_error_without_text():
+    # ConnectTimeout при отказе соединения приходит с пустой строкой —
+    # причина в реестре запусков не должна оказаться пустой.
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("")
+
+    publisher, client = make_publisher(handler, max_retries=0)
+    result, message = await publisher.send({})
+    await client.aclose()
+
+    assert result is DeliveryResult.EXHAUSTED
+    assert message == "сеть: ConnectTimeout"
