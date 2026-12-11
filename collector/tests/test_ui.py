@@ -70,6 +70,7 @@ def test_listings_page_renders_items_and_mock_badge() -> None:
     assert "Каталог объявлений" in resp.text
     assert "Синтетика · mock" in resp.text
     assert 'hx-target="#city-field"' in resp.text
+    assert 'hx-push-url="false"' in resp.text
     assert "{{" not in resp.text
     assert "Traceback" not in resp.text
     assert "{error" not in resp.text
