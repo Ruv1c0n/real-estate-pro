@@ -1,0 +1,43 @@
+{
+  "items": [
+    {
+      "id": "3456789009",
+      "deal_type": "sale",
+      "title": "2-к квартира, 54.8 м², 3/6 эт.",
+      "price": 350000,
+      "currency": "PLN",
+      "country": "PL",
+      "city": "Krakow",
+      "address": "Kraków, ul. Karmelicka, 8",
+      "rooms": 2,
+      "area": 54.8,
+      "floor": 3,
+      "description": "Тихий район, зелёный двор",
+      "images": ["https://www.avito.ru/image/3456789009_1.jpg"],
+      "published_at": "2026-11-10T08:00:00+01:00",
+      "url": "https://www.avito.ru/krakow/kvartiry/3456789009",
+      "seller": {"name": "Анна", "rating": 5.0}
+    },
+    {
+      "id": "3456789008",
+      "deal_type": "rent",
+      "title": "3-к квартира, 82.1 м², 9/16 эт.",
+      "price": 480000,
+      "currency": "KZT",
+      "country": "KZ",
+      "city": "Almaty",
+      "address": "Алматы, пр. Абая, 24",
+      "rooms": 3,
+      "area": 82.1,
+      "floor": 9,
+      "description": "Рядом школа и детский сад",
+      "images": [],
+      "published_at": "2026-11-02T17:45:00+05:00",
+      "url": "https://www.avito.ru/almaty/kvartiry/3456789008",
+      "seller": {"name": "Сергей", "rating": 4.8}
+    }
+  ],
+  "total": 5,
+  "page": 2,
+  "size": 3
+}
