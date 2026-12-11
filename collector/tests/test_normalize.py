@@ -3,7 +3,6 @@
 from decimal import Decimal
 
 import pytest
-
 from app.dicts import DictsSnapshot
 from app.normalize import NormalizeError, normalize, strip_html
 from app.schemas import RawListing
@@ -15,6 +14,11 @@ def dicts_snapshot() -> DictsSnapshot:
         cities=[
             {"country": "BY", "name": "Minsk", "aliases": ["Минск"]},
             {"country": "RU", "name": "Moscow", "aliases": ["Москва"]},
+            {
+                "country": "RU",
+                "name": "Saint Petersburg",
+                "aliases": ["Санкт-Петербург", "st petersburg"],
+            },
             {"country": "PL", "name": "Warsaw", "aliases": []},
         ],
         currencies={"USD": Decimal(1), "BYN": Decimal("0.3035")},
@@ -109,6 +113,8 @@ def test_unknown_source_rejected_with_dicts():
 
 
 def test_without_dicts_codes_pass_by_format():
+    # Справочники недоступны — режим деградации: коды только по формату,
+    # окончательно их проверит Core API.
     payload = normalize(raw(country="by", city="Gomel"), None)
     assert payload.country == "BY"
     assert payload.city == "Gomel"
@@ -163,3 +169,86 @@ def test_payload_to_dict_uses_numbers():
     data = normalize(raw(price=450, area_m2=45.5), None).to_dict()
     assert isinstance(data["price"], float)
     assert isinstance(data["area_m2"], float)
+
+
+# --- Ограничения Core API (contracts.md §1): «Collector учитывает» ----------
+
+
+@pytest.mark.parametrize(
+    ("field", "limit"),
+    [
+        ("title", 256),
+        ("address", 512),
+        ("description", 10_000),
+        ("external_id", 256),
+    ],
+)
+def test_text_fields_over_core_api_limit_skipped(field, limit):
+    # Запись на пределе проходит, на символ длиннее — пропускается с причиной.
+    over = {field: "x" * (limit + 1)}
+    assert getattr(normalize(raw(**{field: "x" * limit}), None), field) == "x" * limit
+    with pytest.raises(NormalizeError, match=f"{field}: длиннее {limit}"):
+        normalize(raw(**over), None)
+
+
+def test_url_length_limit():
+    base = "https://mock.example/listing/"
+    ok = base + "a" * (2048 - len(base))
+    assert normalize(raw(url=ok), None).url == ok
+    with pytest.raises(NormalizeError, match="url: длиннее 2048"):
+        normalize(raw(url=ok + "a"), None)
+
+
+def test_source_and_city_length_limits():
+    long_value = "x" * 129
+    with pytest.raises(NormalizeError, match="city: длиннее 128"):
+        normalize(raw(city=long_value), None)
+    with pytest.raises(NormalizeError, match="source: длиннее 64"):
+        normalize(raw(source="x" * 65), None)
+
+
+def test_photos_capped_and_filtered_in_order():
+    photos = [f"https://img.example/{number}.jpg" for number in range(12)]
+    photos.insert(0, "javascript:alert(1)")
+    photos.append("https://img.example/" + "a" * 2048)  # длиннее лимита ссылки
+
+    payload = normalize(raw(photos=photos), None)
+
+    # Не-HTTP(S) и слишком длинная отброшены, сверх десяти — обрезаны, порядок сохранён.
+    assert payload.photos == [
+        f"https://img.example/{number}.jpg" for number in range(10)
+    ]
+
+
+def test_html_is_stripped_before_length_check():
+    # Считается очищенный текст: разметка не расходует лимит и не спасает от него.
+    with_tags = "<b>" + "a" * 10_000 + "</b>"  # сырой текст длиннее лимита
+    assert len(normalize(raw(description=with_tags), None).description) == 10_000
+    with pytest.raises(NormalizeError, match="description: длиннее 10000"):
+        normalize(raw(description="<b>" + "a" * 10_001 + "</b>"), None)
+
+
+def test_price_must_survive_json_number_exactly():
+    # Core API читает JSON-число как float: при потере точности его price_usd
+    # разошёлся бы с нашим (ТЗ 3.2) — такая цена пропускается с причиной.
+    normalize(raw(price="12345678901234.56"), None)  # реальный порядок цен — ок
+    with pytest.raises(NormalizeError, match="точной передачи"):
+        normalize(raw(price="999999999999999.99"), None)
+
+
+def test_rooms_accepts_integral_numbers_only():
+    assert normalize(raw(rooms="2.0"), None).rooms == 2
+    assert normalize(raw(rooms=2.0), None).rooms == 2
+    for bad in ("2.5", "NaN", "Infinity"):
+        with pytest.raises(NormalizeError, match="rooms"):
+            normalize(raw(rooms=bad), None)
+
+
+def test_city_lookup_ignores_case_and_extra_spaces():
+    # ТЗ 3.7: нормализуются пробелы и регистр при поиске альтернативы.
+    payload = normalize(raw(country="RU", city="  моСКВА  "), dicts_snapshot())
+    assert payload.city == "Moscow"
+    payload = normalize(raw(country="RU", city=" ST   PETERSBURG "), dicts_snapshot())
+    assert payload.city == "Saint Petersburg"
+    payload = normalize(raw(country="RU", city="Санкт-Петербург"), dicts_snapshot())
+    assert payload.city == "Saint Petersburg"
