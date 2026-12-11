@@ -189,10 +189,14 @@ async def test_source_error_raises_adapter_error(status):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "failure",
-    [httpx.ConnectError("connection refused"), httpx.ReadTimeout("timed out")],
+    "failure, detail",
+    [
+        (httpx.ConnectError("connection refused"), "connection refused"),
+        (httpx.ReadTimeout("timed out"), "timed out"),
+        (httpx.ConnectTimeout(""), "ConnectTimeout"),  # пустой текст у httpx
+    ],
 )
-async def test_network_failure_raises_adapter_error(failure):
+async def test_network_failure_raises_adapter_error(failure, detail):
     calls = 0
 
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -203,7 +207,7 @@ async def test_network_failure_raises_adapter_error(failure):
         return httpx.Response(200, json={"results": []})
 
     adapter, client = make_adapter(handler)
-    with pytest.raises(AdapterError, match="источник недоступен"):
+    with pytest.raises(AdapterError, match=f"источник недоступен: {detail}"):
         await adapter.fetch()
     with pytest.raises(AdapterError, match="нет массива items"):
         await adapter.fetch()
