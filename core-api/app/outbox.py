@@ -17,6 +17,7 @@ from app.listing_cache import CACHE_REDIS_TIMEOUT_SECONDS, CACHE_VERSION_KEY
 
 OUTBOX_REDIS_MAX_BACKOFF_SECONDS = 30.0
 OUTBOX_REDIS_WARNING_INTERVAL_SECONDS = 60.0
+OUTBOX_CACHE_INVALIDATION_INTERVAL_SECONDS = 1.0
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,10 @@ class OutboxStore(Protocol):
     async def publish_next(
         self,
         publish: Callable[[dict[str, object]], Awaitable[None]],
+    ) -> bool: ...
+
+    async def invalidate_next(
+        self, invalidate: Callable[[], Awaitable[None]]
     ) -> bool: ...
 
 
@@ -101,9 +106,12 @@ async def run_outbox_worker(
                 logger.exception("Outbox %s failed; will retry", operation.name)
             else:
                 operation.redis_retry_delay = 0.0
-                operation.next_attempt_at = monotonic() + (
-                    0 if processed else poll_interval
-                )
+                delay = 0.0
+                if not processed:
+                    delay = poll_interval
+                elif operation.name == "cache_invalidate":
+                    delay = OUTBOX_CACHE_INVALIDATION_INTERVAL_SECONDS
+                operation.next_attempt_at = monotonic() + delay
 
         delay = min(operation.next_attempt_at for operation in operations) - monotonic()
         if delay > 0:

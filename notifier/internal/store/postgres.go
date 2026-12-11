@@ -1,5 +1,6 @@
 // postgres.go — реализация Store на PostgreSQL (схема notifier).
-// Схема задана миграцией notifier/migrations/0001_init.sql (не редактировать).
+// Схема задана миграциями notifier/migrations/*.sql; правки файлов — через
+// PR миграций (как ac06aec для 0001_init.sql: DO-блок вместо IF NOT EXISTS).
 //
 // Маппинг «NULL = любое значение»:
 //   - deal_type, country, city: пустая строка модели ↔ NULL в БД;

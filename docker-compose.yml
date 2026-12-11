@@ -143,13 +143,70 @@ services:
       - "8001:8001"
     environment:
       CORE_API_URL: http://core-api:8000
+      MOCK_SOURCE_URL: http://mock-avito:8002
       REDIS_URL: redis://redis:6379/0
-      MOCK_MODE: "true"
+      # Настройки collector (таблица — collector/README.md) передаём явно:
+      # файл .env в контейнер не попадает, переменная из .env без строки ниже
+      # молча игнорируется. Дефолты совпадают с collector/app/config.py,
+      # невалидное значение — падение на старте (fail-fast).
+      MOCK_MODE: "${MOCK_MODE:-true}"
+      # Общие с mock-avito: collector получает те же значения режима,
+      # seed и интервалов, что и источник.
+      MOCK_PUBLISH_MODE: "${MOCK_PUBLISH_MODE:-batch}"
+      MOCK_SEED: "${MOCK_SEED:-42}"
+      MOCK_STREAM_MIN_SEC: "${MOCK_STREAM_MIN_SEC:-5}"
+      MOCK_STREAM_MAX_SEC: "${MOCK_STREAM_MAX_SEC:-30}"
+      COLLECTOR_INTERVAL_SEC: "${COLLECTOR_INTERVAL_SEC:-900}"
+      COLLECTOR_HTTP_TIMEOUT_SEC: "${COLLECTOR_HTTP_TIMEOUT_SEC:-5}"
+      COLLECTOR_CONNECT_TIMEOUT_SEC: "${COLLECTOR_CONNECT_TIMEOUT_SEC:-3}"
+      COLLECTOR_HEALTH_TIMEOUT_SEC: "${COLLECTOR_HEALTH_TIMEOUT_SEC:-2}"
+      COLLECTOR_RATE_LIMIT_RPS: "${COLLECTOR_RATE_LIMIT_RPS:-10}"
+      COLLECTOR_RATE_LIMIT_BURST: "${COLLECTOR_RATE_LIMIT_BURST:-10}"
+      COLLECTOR_HTTP_MAX_RETRIES: "${COLLECTOR_HTTP_MAX_RETRIES:-2}"
+      COLLECTOR_RETRY_BACKOFF_SEC: "${COLLECTOR_RETRY_BACKOFF_SEC:-0.25}"
+      COLLECTOR_LOG_LEVEL: "${COLLECTOR_LOG_LEVEL:-INFO}"
+      # Ключ служебных маршрутов collector (X-Admin-Key), отдельный от
+      # ADMIN_KEY notifier. Пустое значение — маршруты выключены (404).
+      COLLECTOR_ADMIN_KEY: "${COLLECTOR_ADMIN_KEY:-}"
     depends_on:
       core-api:
         condition: service_healthy
     # TODO(#17): healthcheck добавим вместе с реализацией collector
     # (сейчас в образе только Dockerfile-заглушка — проверять нечего).
+
+  # Имитация внешнего источника объявлений (contracts.md, раздел 4).
+  # Запускается только с профилем mock: docker compose --profile mock up.
+  # Обычный up и все остальные сервисы его не трогают.
+  mock-avito:
+    build: ./mock-avito
+    restart: unless-stopped
+    logging: *default-logging
+    profiles:
+      - mock
+    # Мок нужен только с локальной машины, а дефолтный ключ лежит в репо —
+    # наружу (LAN) порт не публикуем.
+    ports:
+      - "127.0.0.1:8002:8002"
+    environment:
+      MOCK_PUBLISH_MODE: "${MOCK_PUBLISH_MODE:-batch}"
+      MOCK_SEED: "${MOCK_SEED:-42}"
+      MOCK_COUNT: "${MOCK_COUNT:-520}"
+      MOCK_STREAM_MIN_SEC: "${MOCK_STREAM_MIN_SEC:-5}"
+      MOCK_STREAM_MAX_SEC: "${MOCK_STREAM_MAX_SEC:-30}"
+      # Пустое значение выключает /admin (консоль и ручки управления).
+      # Дефолт подставляется только когда переменной нет вовсе ("-" без
+      # двоеточия): MOCK_ADMIN_KEY= в .env обязан остаться пустым.
+      MOCK_ADMIN_KEY: "${MOCK_ADMIN_KEY-mock-admin}"
+    volumes:
+      # Счётчик gen-ID stream-режима: переживает рестарт, чтобы новые
+      # объявления не переиспользовали external_id после дедупа в core-api.
+      - mock-avito-state:/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:8002/health', timeout=2)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
 
   notifier:
     build: ./notifier
@@ -202,3 +259,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  mock-avito-state:

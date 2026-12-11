@@ -160,3 +160,77 @@ def test_core_client_retries_timeout_and_raises_504() -> None:
     assert delays == [0.1, 0.2]
     assert exc.value.status_code == 504
     assert exc.value.error_code == "core_api_timeout"
+
+
+def test_core_client_total_timeout_includes_rate_limiter_wait() -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json=[])
+
+    # Лимит 0.2 req/sec (5 с на токен при исчерпанном bucket), общий таймаут 0.08 с.
+    limiter = AsyncTokenBucketRateLimiter(rate_per_sec=0.2, capacity=1)
+    client = CoreApiClient(
+        base_url="http://core-api.test",
+        timeout_sec=0.08,
+        connect_timeout_sec=0.05,
+        rate_limiter=limiter,
+        max_retries=1,
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def run() -> None:
+        try:
+            # Первый вызов забирает единственный токен и проходит.
+            await client.list_countries()
+            # Второй вызов ждёт токен и падает по общему timeout_sec.
+            with pytest.raises(CoreApiError) as exc:
+                await client.list_countries()
+            assert exc.value.status_code == 504
+            assert exc.value.error_code == "core_api_timeout"
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
+    assert calls == 1
+
+
+def test_core_client_check_health_bypasses_rate_limiter_and_uses_short_timeout() -> (
+    None
+):
+    seen_timeouts: list[httpx.Timeout] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/health/ready"
+        seen_timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"status": "ready"})
+
+    # Исчерпываем пользовательский bucket полностью.
+    limiter = AsyncTokenBucketRateLimiter(rate_per_sec=0.1, capacity=1)
+    asyncio.run(limiter.acquire())
+
+    client = CoreApiClient(
+        base_url="http://core-api.test",
+        timeout_sec=10.0,
+        connect_timeout_sec=3.0,
+        health_timeout_sec=1.5,
+        rate_limiter=limiter,
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def run() -> None:
+        try:
+            results = await asyncio.gather(
+                client.check_health(),
+                client.check_health(),
+                client.check_health(),
+            )
+            assert results == [True, True, True]
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
+    assert len(seen_timeouts) == 3
+    assert all(t["read"] == 1.5 and t["connect"] == 1.5 for t in seen_timeouts)

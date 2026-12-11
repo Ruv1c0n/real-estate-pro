@@ -34,7 +34,7 @@ def _parse_retry_after(raw: str | None, max_wait_sec: float) -> float | None:
 
 
 class CoreApiClient:
-    """HTTP-клиент к Core API с таймаутами, rate limit и ретраями (НФТ-9)."""
+    """HTTP-клиент к Core API (таймаут вызова, rate limit и ретраи, НФТ-9)."""
 
     def __init__(
         self,
@@ -42,6 +42,7 @@ class CoreApiClient:
         timeout_sec: float = 5.0,
         *,
         connect_timeout_sec: float = 3.0,
+        health_timeout_sec: float = 2.0,
         rate_limit_rps: float = 10.0,
         rate_limit_burst: int = 10,
         rate_limiter: AsyncTokenBucketRateLimiter | None = None,
@@ -51,6 +52,8 @@ class CoreApiClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._timeout_sec = timeout_sec
+        self._connect_timeout_sec = connect_timeout_sec
+        self._health_timeout_sec = health_timeout_sec
         self._max_retries = max(0, max_retries)
         self._retry_backoff_sec = max(0.0, retry_backoff_sec)
         self._sleeper = sleeper or asyncio.sleep
@@ -87,7 +90,7 @@ class CoreApiClient:
                 return parsed
         return min(self._retry_backoff_sec * (2**attempt), self._timeout_sec)
 
-    async def _get_json(
+    async def _get_json_with_retries(
         self,
         path: str,
         params: dict[str, Any] | None = None,
@@ -166,9 +169,37 @@ class CoreApiClient:
         assert last_exc is not None
         raise last_exc
 
-    async def check_health(self) -> bool:
+    async def _get_json(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
         try:
-            response = await self._client.get("/health/ready")
+            async with asyncio.timeout(self._timeout_sec):
+                return await self._get_json_with_retries(path, params=params)
+        except TimeoutError as exc:
+            raise CoreApiError(
+                status_code=504,
+                error_code="core_api_timeout",
+                message="Core API не ответил вовремя. Повторите запрос чуть позже.",
+            ) from exc
+
+    async def check_health(self) -> bool:
+        """Readiness-проверка Core API.
+
+        Использует отдельный короткий таймаут (`health_timeout_sec`) и выполняется
+        вне пользовательского rate limiter и без ретраев, чтобы проба `/health/ready`
+        отвечала быстро и не блокировалась трафиком каталога.
+        """
+        readiness_timeout = httpx.Timeout(
+            self._health_timeout_sec,
+            connect=min(self._health_timeout_sec, self._connect_timeout_sec),
+        )
+        try:
+            response = await self._client.get(
+                "/health/ready",
+                timeout=readiness_timeout,
+            )
             return response.status_code == 200
         except httpx.HTTPError:
             return False
