@@ -2,7 +2,6 @@
 
 import httpx
 import pytest
-
 from app.publisher import CoreApiPublisher, DeliveryResult
 
 
