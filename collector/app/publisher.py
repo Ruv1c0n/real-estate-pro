@@ -14,6 +14,8 @@ from enum import Enum
 
 import httpx
 
+from app.errors import error_text
+
 logger = logging.getLogger(__name__)
 
 _RETRY_CAP_SECONDS = 30.0
@@ -48,7 +50,7 @@ class CoreApiPublisher:
                 )
             except httpx.RequestError as exc:
                 if attempt == self._max_retries:
-                    return DeliveryResult.EXHAUSTED, f"сеть: {exc}"
+                    return DeliveryResult.EXHAUSTED, f"сеть: {error_text(exc)}"
                 await self._sleep(self._backoff(attempt))
                 continue
 

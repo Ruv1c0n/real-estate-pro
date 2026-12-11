@@ -18,6 +18,8 @@ from decimal import Decimal
 
 import httpx
 
+from app.errors import error_text
+
 logger = logging.getLogger(__name__)
 
 REFRESH_TTL_SECONDS = 300.0
@@ -95,8 +97,8 @@ class DictsService:
             sources = await self._fetch_codes("/api/v1/sources")
             currencies = await self._fetch_currencies()
             cities = await self._fetch_cities(countries)
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
-            logger.warning("Справочники Core API недоступны: %s", exc)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+            logger.warning("Справочники Core API недоступны: %s", error_text(exc))
             return None
         return DictsSnapshot(countries, cities, currencies, sources)
 
