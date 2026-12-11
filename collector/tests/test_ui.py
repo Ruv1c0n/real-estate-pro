@@ -3,13 +3,20 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from app.config import Settings
 from app.core_client import CoreApiClient
 from app.main import app
+from app.security import require_admin_key
+from fastapi import Depends
 from fastapi.testclient import TestClient
 
 
-def _make_client(handler) -> TestClient:
+def _make_client(
+    handler,
+    cfg: Settings | None = None,
+) -> TestClient:
     transport = httpx.MockTransport(handler)
+    app.state.settings = cfg or Settings(_env_file=None)
     app.state.core_client = CoreApiClient(
         base_url="http://core-api.test",
         timeout_sec=2.0,
@@ -62,9 +69,27 @@ def test_listings_page_renders_items_and_mock_badge() -> None:
     assert resp.status_code == 200
     assert "Каталог объявлений" in resp.text
     assert "Синтетика · mock" in resp.text
+    assert 'hx-target="#city-field"' in resp.text
+    assert 'hx-push-url="false"' in resp.text
     assert "{{" not in resp.text
     assert "Traceback" not in resp.text
     assert "{error" not in resp.text
+
+
+def test_city_options_htmx_fragment() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/cities":
+            return httpx.Response(
+                200,
+                json=[{"country": "BY", "name": "Minsk", "aliases": ["минск"]}],
+            )
+        return httpx.Response(200, json=[])
+
+    client = _make_client(handler)
+    resp = client.get("/ui/cities?country=BY")
+    assert resp.status_code == 200
+    assert 'id="city-field"' in resp.text
+    assert "Minsk" in resp.text
 
 
 def test_listings_htmx_partial_returns_fragment_without_layout() -> None:
@@ -145,3 +170,51 @@ def test_detail_page_external_link_has_noopener_noreferrer() -> None:
     assert resp.status_code == 200
     assert 'rel="noopener noreferrer"' in resp.text
     assert 'href="https://example.com/listing/1"' in resp.text
+
+
+def test_health_live_exposes_only_non_secret_config(monkeypatch) -> None:
+    secret = "collector-top-secret-key"
+    monkeypatch.setenv("ADMIN_KEY", secret)
+    monkeypatch.setenv("MOCK_PUBLISH_MODE", "stream")
+    cfg = Settings(_env_file=None)
+
+    client = _make_client(lambda _req: httpx.Response(200, json={}), cfg=cfg)
+    resp = client.get("/health/live")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["mock_publish_mode"] == "stream"
+    assert body["admin_enabled"] is True
+    assert secret not in resp.text
+
+
+def test_require_admin_key_fail_closed(monkeypatch) -> None:
+    route_path = "/_test_admin_probe"
+    if not any(getattr(r, "path", None) == route_path for r in app.routes):
+
+        @app.get(route_path, dependencies=[Depends(require_admin_key)])
+        def _probe() -> dict[str, bool]:
+            return {"ok": True}
+
+    monkeypatch.delenv("ADMIN_KEY", raising=False)
+    monkeypatch.delenv("COLLECTOR_ADMIN_KEY", raising=False)
+    client_disabled = _make_client(
+        lambda _req: httpx.Response(200, json={}),
+        cfg=Settings(_env_file=None),
+    )
+    assert client_disabled.get(route_path).status_code == 404
+
+    monkeypatch.setenv("ADMIN_KEY", "k-secret")
+    client_enabled = _make_client(
+        lambda _req: httpx.Response(200, json={}),
+        cfg=Settings(_env_file=None),
+    )
+    assert client_enabled.get(route_path).status_code == 403
+    assert (
+        client_enabled.get(route_path, headers={"X-Admin-Key": "wrong"}).status_code
+        == 403
+    )
+    assert (
+        client_enabled.get(route_path, headers={"X-Admin-Key": "k-secret"}).status_code
+        == 200
+    )
