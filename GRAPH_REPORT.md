@@ -1,4 +1,4 @@
-# Graph Report - real-estate-pro  (2026-12-03)
+# Graph Report - real-estate-pro  (2026-12-11)
 
 ## Corpus Check
 - 153 files · ~106,622 words
@@ -6,12 +6,12 @@
 - Unclassified: 14 file(s) not represented in the graph (top: (none) 11, .example 1, .ini 1)
 
 ## Summary
-- 2213 nodes · 5572 edges · 126 communities (102 shown, 24 thin omitted)
-- Extraction: 87% EXTRACTED · 13% INFERRED · 0% AMBIGUOUS · INFERRED: 748 edges (avg confidence: 0.85)
+- 2213 nodes · 5571 edges · 126 communities (102 shown, 24 thin omitted)
+- Extraction: 87% EXTRACTED · 13% INFERRED · 0% AMBIGUOUS · INFERRED: 747 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `7c6247fc`
+- Built from commit: `81fbd231`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
