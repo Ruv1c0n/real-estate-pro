@@ -1,60 +1,84 @@
-"""Runner: подсчёты цикла, дедуп, fallback источника, 409, stream
-(ФТ-1.2/1.4/1.5/1.8)."""
+"""Runner (ФТ-1.2/1.4/1.5/1.6/1.8): источник и подмена, счётчики цикла,
+дедуп, отказ Core API, 409 и stream-режим."""
 
 import asyncio
+import time
+from datetime import timedelta
 
 import pytest
+from app.dedup import DEDUP_SET_KEY, url_hash
+from app.main import _start_background
 from app.publisher import DeliveryResult
 from app.runner import RunInProgressError
-from conftest import FakeRedis, make_raw, wait_run_done
+from conftest import (
+    MOCK_SOURCE,
+    NOW,
+    FakeRedis,
+    FakeSource,
+    make_raw,
+    source_item,
+    source_items,
+    wait_run_done,
+)
+
+CREATED = (DeliveryResult.CREATED, None)
 
 
 class StubPublisher:
-    """Publisher-стаб: возвращает заготовленные результаты по очереди."""
+    """Publisher-стаб: заготовленные результаты по очереди; записи с
+    external_id из rejected получают 422 от Core API."""
 
     def __init__(self, *results: tuple[DeliveryResult, str | None]) -> None:
         self.queue = list(results)
         self.sent: list[dict] = []
+        self.rejected: set[str] = set()
 
     async def send(self, payload: dict):
         self.sent.append(payload)
+        if payload["external_id"] in self.rejected:
+            return DeliveryResult.VALIDATION_ERROR, "HTTP 422: validation_error: bad"
         if len(self.queue) > 1:
             return self.queue.pop(0)
         return self.queue[0]
 
 
+def dedup_hashes(*pairs: tuple[str, str]) -> dict[str, set[str]]:
+    return {
+        DEDUP_SET_KEY: {url_hash(source, external_id) for source, external_id in pairs}
+    }
+
+
+# --- Пакетный цикл: счётчики и дедуп ---------------------------------------
+
+
 @pytest.mark.anyio
 async def test_cycle_counts_and_marks_dedup(make_settings, make_runner):
-    settings = make_settings()
-    dump = [
-        make_raw("seed-1"),
-        make_raw("seed-2"),
-        make_raw("bad", price=0),  # некорректная запись
-    ]
-    publisher = StubPublisher((DeliveryResult.CREATED, None))
+    publisher = StubPublisher(CREATED)
     redis = FakeRedis()
-    runner, core = make_runner(settings, publisher, dump_records=dump, redis=redis)
+    runner, core = make_runner(
+        make_settings(),
+        publisher,
+        redis=redis,
+        dump_records=[make_raw("seed-1"), make_raw("seed-2"), make_raw("bad", price=0)],
+    )
 
-    run_id = await runner.start_cycle()
-    run = await wait_run_done(runner, run_id)
+    run = await wait_run_done(runner, await runner.start_cycle())
     await core.aclose()
 
     assert run.status == "completed"
-    assert run.source_used == "mock"
+    assert run.source_used == "mock" and run.fallback_used is False
     assert run.created == 2
     assert run.skipped_invalid == 1
     assert run.reasons and "price" in run.reasons[0]
-    # дедуп помечен только доставленными записями (ФТ-1.5)
-    assert len(redis.storage) == 2
+    # В dedup:urls помечены только доставленные записи (ФТ-1.5).
+    assert redis.sets == dedup_hashes(("mock", "seed-1"), ("mock", "seed-2"))
 
 
 @pytest.mark.anyio
 async def test_second_cycle_skips_dedup(make_settings, make_runner):
-    settings = make_settings()
-    publisher = StubPublisher((DeliveryResult.CREATED, None))
-    redis = FakeRedis()
+    publisher = StubPublisher(CREATED)
     runner, core = make_runner(
-        settings, publisher, dump_records=[make_raw("seed-1")], redis=redis
+        make_settings(), publisher, dump_records=[make_raw("seed-1")]
     )
 
     first = await wait_run_done(runner, await runner.start_cycle())
@@ -67,49 +91,264 @@ async def test_second_cycle_skips_dedup(make_settings, make_runner):
     assert len(publisher.sent) == 1  # дубль повторно не отправлялся
 
 
-@pytest.mark.anyio
-async def test_fallback_to_mock_without_credentials(make_settings, make_runner):
-    # MOCK_MODE=false без SOURCE_API_URL/TOKEN — подмена на mock (ФТ-1.2)
-    settings = make_settings(MOCK_MODE="false")
-    publisher = StubPublisher((DeliveryResult.CREATED, None))
-    runner, core = make_runner(settings, publisher, dump_records=[make_raw("seed-1")])
-
-    assert runner.build_adapter().code == "mock"
-    run = await wait_run_done(runner, await runner.start_cycle())
-    await core.aclose()
-
-    assert run.source_used == "mock"
-    assert run.created == 1
+# --- Источник: mock-сервер, встроенный дамп, внешний API (ФТ-1.2) -----------
 
 
 @pytest.mark.anyio
-async def test_exhausted_delivery_not_marked(make_settings, make_runner):
-    settings = make_settings()
-    publisher = StubPublisher((DeliveryResult.EXHAUSTED, "HTTP 500 после 6 попыток"))
-    redis = FakeRedis()
+async def test_mock_server_is_the_source_in_mock_mode(make_settings, make_runner):
+    server = FakeSource(source_items(3))
+    publisher = StubPublisher(CREATED)
     runner, core = make_runner(
-        settings, publisher, dump_records=[make_raw("seed-1")], redis=redis
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
     )
 
     run = await wait_run_done(runner, await runner.start_cycle())
     await core.aclose()
 
-    assert run.failed_delivery == 1
-    assert redis.storage == {}  # непомечена — повторный запуск обработает снова
+    assert run.status == "completed"
+    assert run.source_used == "mock" and run.fallback_used is False
+    assert run.fetched == 3 and run.created == 3
+    # Записи mock-сервера — синтетика: source=mock и без чужих реквизитов.
+    assert {payload["source"] for payload in publisher.sent} == {"mock"}
+    assert [payload["external_id"] for payload in publisher.sent] == ["1", "2", "3"]
+    assert server.authorization == [None]
+
+
+@pytest.mark.anyio
+async def test_mock_server_down_falls_back_to_builtin_dump(
+    make_settings, make_runner, caplog
+):
+    caplog.set_level("INFO", logger="app.runner")
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),  # сервер не отвечает
+        publisher,
+        dump_records=[make_raw("seed-1")],
+    )
+
+    first = await wait_run_done(runner, await runner.start_cycle())
+    second = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert first.status == "completed" and first.fallback_used is True
+    assert first.created == 1 and second.created == 0  # повтор — дедуп
+    assert {payload["external_id"] for payload in publisher.sent} == {"seed-1"}
+    # Подмена отражается в логах — по одному сообщению, без повтора на цикл.
+    warnings = [m for m in caplog.messages if "подмена на mock" in m]
+    assert len(warnings) == 1 and "«mock»" in warnings[0]
+
+
+@pytest.mark.anyio
+async def test_source_recovery_is_logged(make_settings, make_runner, caplog):
+    caplog.set_level("INFO", logger="app.runner")
+    server = FakeSource(source_items(1), status=500)
+    publisher = StubPublisher(CREATED)
+    settings = make_settings(MOCK_SOURCE_URL=MOCK_SOURCE)
+    runner, core = make_runner(
+        settings,
+        publisher,
+        source_handler=server.handler,
+        dump_records=[make_raw("seed-1")],
+    )
+
+    down = await wait_run_done(runner, await runner.start_cycle())
+    server.status = 200
+    up = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert down.fallback_used is True and up.fallback_used is False
+    assert up.created == 1  # запись сервера (id «1») — новая для Core API
+    assert sum("снова доступен" in m for m in caplog.messages) == 1
+
+
+@pytest.mark.anyio
+async def test_all_sources_down_fails_the_run(make_settings, make_runner):
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(make_settings(MOCK_SOURCE_URL=MOCK_SOURCE), publisher)
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert run.status == "failed"
+    assert "все источники недоступны" in run.error
+    assert run.created == 0 and publisher.sent == []
+
+
+@pytest.mark.anyio
+async def test_external_api_is_used_when_mock_mode_off(make_settings, make_runner):
+    external = FakeSource(source_items(2))
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(
+            MOCK_MODE="false",
+            SOURCE_API_URL="http://avito.test",
+            SOURCE_API_TOKEN="secret-token",
+        ),
+        publisher,
+        external_handler=external.handler,
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert run.source_used == "avito" and run.fallback_used is False
+    assert run.created == 2
+    assert {payload["source"] for payload in publisher.sent} == {"avito"}
+    assert external.authorization == ["Bearer secret-token"]
+
+
+@pytest.mark.anyio
+async def test_external_api_without_credentials_reports_and_uses_mock(
+    make_settings, make_runner, caplog
+):
+    caplog.set_level("ERROR", logger="app.runner")
+    server = FakeSource(source_items(1))
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(MOCK_MODE="false", MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    # ФТ-1.2: об ошибке сказано явно, сбор ушёл в mock с source=mock.
+    assert any("не настроен" in m for m in caplog.messages)
+    assert run.source_used == "mock" and run.status == "completed"
+    assert {payload["source"] for payload in publisher.sent} == {"mock"}
+    assert server.authorization == [
+        None
+    ]  # реквизиты реального API не уходят mock-серверу
+
+
+@pytest.mark.anyio
+async def test_external_api_failure_falls_back_to_mock_server(
+    make_settings, make_runner
+):
+    external = FakeSource(status=500)
+    server = FakeSource(source_items(1))
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(
+            MOCK_MODE="false",
+            SOURCE_API_URL="http://avito.test",
+            SOURCE_API_TOKEN="secret-token",
+            MOCK_SOURCE_URL=MOCK_SOURCE,
+        ),
+        publisher,
+        source_handler=server.handler,
+        external_handler=external.handler,
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert run.status == "completed" and run.fallback_used is True
+    assert run.source_used == "mock" and run.created == 1
+    assert {payload["source"] for payload in publisher.sent} == {"mock"}
+
+
+@pytest.mark.anyio
+async def test_fallback_chain_reaches_builtin_dump(make_settings, make_runner):
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(
+            MOCK_MODE="false",
+            SOURCE_API_URL="http://avito.test",
+            SOURCE_API_TOKEN="secret-token",
+            MOCK_SOURCE_URL=MOCK_SOURCE,  # и mock-сервер не отвечает
+        ),
+        publisher,
+        external_handler=FakeSource(status=429).handler,  # блокировка API
+        dump_records=[make_raw("seed-1")],
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert run.status == "completed" and run.fallback_used is True
+    assert [payload["external_id"] for payload in publisher.sent] == ["seed-1"]
+
+
+# --- Доставка: отказ Core API и 4xx ----------------------------------------
+
+
+@pytest.mark.anyio
+async def test_exhausted_delivery_not_marked(make_settings, make_runner):
+    publisher = StubPublisher((DeliveryResult.EXHAUSTED, "HTTP 500 после 6 попыток"))
+    redis = FakeRedis()
+    runner, core = make_runner(
+        make_settings(), publisher, redis=redis, dump_records=[make_raw("seed-1")]
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert run.status == "failed" and run.failed_delivery == 1
+    assert redis.sets == {}  # непомечена — повторный запуск обработает снова
+
+
+@pytest.mark.anyio
+async def test_cycle_stops_when_core_api_stays_down(make_settings, make_runner):
+    publisher = StubPublisher((DeliveryResult.EXHAUSTED, "сеть: connection refused"))
+    runner, core = make_runner(
+        make_settings(),
+        publisher,
+        dump_records=[make_raw("seed-1"), make_raw("seed-2"), make_raw("seed-3")],
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+
+    # Остаток в недоступный API не шлётся: записи ждут повторного запуска (ФТ-1.6).
+    assert run.status == "failed"
+    assert "Core API недоступен" in run.error
+    assert run.failed_delivery == 1 and run.not_processed == 2
+    assert len(publisher.sent) == 1
+
+    # Активный запуск не завис: повторный запуск сразу доступен.
+    retry = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert retry.status == "failed" and len(publisher.sent) == 2
+
+
+@pytest.mark.anyio
+async def test_rejected_record_does_not_stop_cycle(make_settings, make_runner, caplog):
+    caplog.set_level("INFO", logger="app.runner")
+    publisher = StubPublisher(CREATED)
+    publisher.rejected = {"seed-2"}
+    runner, core = make_runner(
+        make_settings(),
+        publisher,
+        dump_records=[make_raw("seed-1"), make_raw("seed-2"), make_raw("seed-3")],
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert run.status == "completed"
+    assert run.created == 2 and run.rejected == 1 and run.not_processed == 0
+    assert run.reasons == ["seed-2: HTTP 422: validation_error: bad"]
+    assert sum("Отклонено Core API mock/seed-2" in m for m in caplog.messages) == 1
+
+
+# --- Параллельные циклы не допускаются (ФТ-1.4) ----------------------------
 
 
 @pytest.mark.anyio
 async def test_second_start_while_active_conflicts(make_settings, make_runner):
-    settings = make_settings()
     release = asyncio.Event()
 
     class SlowPublisher:
         async def send(self, payload: dict):
             await release.wait()
-            return (DeliveryResult.CREATED, None)
+            return CREATED
 
     runner, core = make_runner(
-        settings,
+        make_settings(),
         SlowPublisher(),
         dump_records=[make_raw("seed-1"), make_raw("seed-2")],
     )
@@ -117,32 +356,158 @@ async def test_second_start_while_active_conflicts(make_settings, make_runner):
     run_id = await runner.start_cycle()
     with pytest.raises(RunInProgressError):
         await runner.start_cycle()  # активный запуск — 409 у API (ФТ-1.4)
+    await asyncio.sleep(0)  # цикл взял блокировку и ушёл в первый POST
+    assert await runner.stream_tick() == []  # поток не идёт параллельно циклу
+
     release.set()
     run = await wait_run_done(runner, run_id)
-    await core.aclose()
 
     assert run.created == 2
+    # Цикл завершён — следующий запуск снова доступен.
+    again = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert again.status == "completed"
 
 
 @pytest.mark.anyio
-async def test_stream_loop_delivers_one_record(make_settings, make_runner):
-    settings = make_settings()
-    stop = asyncio.Event()
+async def test_shutdown_cancels_stuck_cycle_and_reports_it(make_settings, make_runner):
+    release = asyncio.Event()
 
-    class OneShotPublisher:
-        def __init__(self) -> None:
-            self.sent: list[dict] = []
-
+    class SlowPublisher:
         async def send(self, payload: dict):
-            self.sent.append(payload)
-            stop.set()
-            return (DeliveryResult.CREATED, None)
+            await release.wait()  # Core API не отвечает
+            return CREATED
 
-    publisher = OneShotPublisher()
-    runner, core = make_runner(settings, publisher)  # дамп stream'у не нужен
+    runner, core = make_runner(
+        make_settings(), SlowPublisher(), dump_records=[make_raw("seed-1")]
+    )
+    run_id = await runner.start_cycle()
+    await asyncio.sleep(0)
+    started = time.monotonic()
 
-    await runner.stream_loop(stop)
+    await runner.shutdown(grace=0.05)
+    await core.aclose()
+
+    assert time.monotonic() - started < 2  # завершение не зависает (НФТ-9)
+    run = runner.run_info(run_id)
+    assert run.status == "failed" and "остановлен" in run.error
+    assert run.finished_at  # цикл зафиксирован, а не брошен «running»
+    release.set()
+
+
+# --- Stream-режим (ФТ-1.8) --------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_stream_tick_generates_record_from_dump(make_settings, make_runner):
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(), publisher, dump_records=[make_raw("seed-1")]
+    )
+
+    raws = await runner.stream_tick()
+    await core.aclose()
+
+    assert len(raws) == 1
+    record = raws[0]
+    assert record.external_id.startswith("gen-")  # не пересекается с ID дампа (seed-)
+    assert publisher.sent[0]["external_id"] == record.external_id
+    assert publisher.sent[0]["source"] == "mock"
+    assert runner.stream_stats.sent == 1
+
+
+@pytest.mark.anyio
+async def test_stream_tick_polls_mock_server_for_new_records(
+    make_settings, make_runner
+):
+    server = FakeSource()
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+
+    assert await runner.stream_tick() == []  # накопленный набор — не поток
+    server.publish(source_item("gen-000001", NOW + timedelta(minutes=1)))
+
+    raws = await runner.stream_tick()
+    assert [raw.external_id for raw in raws] == ["gen-000001"]
+    assert publisher.sent[0]["source"] == "mock"
+    assert await runner.stream_tick() == []  # повторно запись не отдаётся
     await core.aclose()
 
     assert len(publisher.sent) == 1
-    assert runner.stream_stats.sent == 1
+    assert runner.stream_stats.sent == 1 and runner.stream_stats.last_source == "mock"
+
+
+@pytest.mark.anyio
+async def test_stream_tick_falls_back_to_generator_when_server_down(
+    make_settings, make_runner, caplog
+):
+    caplog.set_level("INFO", logger="app.runner")
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        dump_records=[make_raw("seed-1")],
+    )
+
+    raws = await runner.stream_tick()
+    await core.aclose()
+
+    assert len(raws) == 1 and raws[0].external_id.startswith("gen-")
+    assert publisher.sent[0]["external_id"] == raws[0].external_id
+    assert any("подмена на mock" in m for m in caplog.messages)
+
+
+@pytest.mark.anyio
+async def test_stream_without_dump_logs_and_continues(
+    make_settings, make_runner, caplog
+):
+    caplog.set_level("INFO", logger="app.runner")
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(make_settings(), publisher)  # дампа нет
+
+    assert await runner.stream_tick() == []
+    await core.aclose()
+
+    assert publisher.sent == []
+    assert any("Stream-генератор недоступен" in m for m in caplog.messages)
+
+
+@pytest.mark.anyio
+async def test_manual_dump_load_stays_available_in_stream_mode(
+    make_settings, make_runner
+):
+    # ФТ-1.8: в stream планировщик отключён, ручная загрузка дампа остаётся.
+    publisher = StubPublisher(CREATED)
+    runner, core = make_runner(
+        make_settings(MOCK_PUBLISH_MODE="stream"),
+        publisher,
+        dump_records=[make_raw("seed-1")],
+    )
+
+    run = await wait_run_done(runner, await runner.start_cycle())
+    await core.aclose()
+
+    assert run.status == "completed" and run.created == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("mode", "loop_name"), [("batch", "schedule_loop"), ("stream", "stream_loop")]
+)
+async def test_background_loop_follows_publish_mode(
+    make_settings, make_runner, mode, loop_name
+):
+    settings = make_settings(MOCK_PUBLISH_MODE=mode)
+    runner, core = make_runner(settings, StubPublisher(CREATED))
+
+    task = _start_background(runner, settings, asyncio.Event())
+    assert task.get_coro().__name__ == loop_name  # в stream планировщик не стартует
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await core.aclose()

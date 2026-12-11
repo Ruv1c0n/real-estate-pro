@@ -6,10 +6,10 @@
     GET /api/v1/sources           → [{code, name}]
     GET /api/v1/currencies        → [{code, rate_to_usd}]
 
-На момент реализации ФТ-2.4 в core-api ещё не смержен: 404 и недоступность
-трактуются как «справочников нет» — нормализация работает в промежуточном
-режиме (см. app/normalize.py). При появлении справочников этот код менять
-не нужно: те же эндпоинты и те же форматы.
+Снимок обновляется не чаще раза в REFRESH_TTL_SECONDS. Если Core API не
+отвечает, refresh() возвращает последний удачный снимок, а пока его нет —
+None: нормализация деградирует до записей в USD (см. app/normalize.py) и
+восстанавливается сама, без перезапуска.
 """
 
 import logging
@@ -21,6 +21,11 @@ import httpx
 logger = logging.getLogger(__name__)
 
 REFRESH_TTL_SECONDS = 300.0
+
+
+def _key(name: str) -> str:
+    """Ключ поиска написания города: без регистра и лишних пробелов (ТЗ 3.7)."""
+    return " ".join(str(name).split()).casefold()
 
 
 class DictsSnapshot:
@@ -43,14 +48,14 @@ class DictsSnapshot:
             name = str(entry.get("name", ""))
             index = self._cities.setdefault(country, {})
             if name:
-                index[name.casefold()] = name
+                index[_key(name)] = name
             for alias in entry.get("aliases") or []:
                 if alias:
-                    index[str(alias).casefold()] = name
+                    index[_key(alias)] = name
 
     def canonical_city(self, country: str, raw_city: str) -> str | None:
         """Каноническое латинское имя города внутри страны или None."""
-        return self._cities.get(country, {}).get(raw_city.strip().casefold())
+        return self._cities.get(country, {}).get(_key(raw_city))
 
     @property
     def available(self) -> bool:

@@ -56,7 +56,9 @@ class ListingPayload(BaseModel):
     published_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """JSON-тело: Decimal передаётся числом (contracts.md: JSON — числа)."""
+        """JSON-тело: Decimal передаётся числом (contracts.md: JSON — числа).
+        Core API читает число как float и приводит к Decimal; normalize
+        гарантирует, что цена переживает это преобразование точно (ТЗ 3.2)."""
         data = self.model_dump()
         data["price"] = float(self.price)
         if data["area_m2"] is not None:

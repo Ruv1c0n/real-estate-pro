@@ -33,7 +33,9 @@ class Settings(BaseSettings):
         default="http://core-api:8000",
         alias="CORE_API_URL",
     )
-    mock_source_url: str = Field(
+    # Mock-сервер mock-avito (contracts.md §4, compose-профиль `mock`).
+    # Пустое значение — сервер не используется, сбор идёт из встроенного дампа.
+    mock_source_url: str | None = Field(
         default="http://mock-avito:8002",
         alias="MOCK_SOURCE_URL",
     )
@@ -98,7 +100,9 @@ class Settings(BaseSettings):
         default="batch",
         alias="MOCK_PUBLISH_MODE",
     )
-    mock_seed: int = Field(default=42, ge=0, alias="MOCK_SEED")
+    mock_seed: int = Field(
+        default=42, ge=0, alias="MOCK_SEED"
+    )  # для встроенного stream-генератора
     mock_stream_min_sec: float = Field(
         default=5.0,
         ge=0.0,
@@ -117,8 +121,8 @@ class Settings(BaseSettings):
         alias="MOCK_DUMP_PATH",
     )
 
-    # Реквизиты внешнего источника при MOCK_MODE=false (НФТ-1, ФТ-1.2):
-    # схема ответа — в docstring AvitoApiAdapter (совместима с mock-avito).
+    # Реквизиты внешнего источника при MOCK_MODE=false (НФТ-1, ФТ-1.2); схема
+    # ответа — contracts.md §4. Пустые значения значат «не заданы».
     source_api_url: str | None = Field(default=None, alias="SOURCE_API_URL")
     source_api_token: str | None = Field(
         default=None,
@@ -147,13 +151,22 @@ class Settings(BaseSettings):
     @field_validator("core_api_url", "mock_source_url", "source_api_url", mode="before")
     @classmethod
     def _validate_http_url(cls, value: object) -> object:
-        if value is None:
-            return None  # source_api_url необязателен
+        if value is None or (isinstance(value, str) and not value.strip()):
+            # Необязательные адреса пустыми значат «не задан» (Compose передаёт
+            # их пустыми строками); обязательный CORE_API_URL так не пройдёт.
+            return None
         raw = value.strip() if isinstance(value, str) else value
         validated = _HTTP_URL_ADAPTER.validate_python(raw)
         if not validated.host:
             raise ValueError("URL должен содержать хост")
         return str(validated).rstrip("/")
+
+    @field_validator("source_api_token", mode="before")
+    @classmethod
+    def _empty_token_is_none(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None  # SOURCE_API_TOKEN не задан
+        return value
 
     @field_validator("mock_publish_mode", mode="before")
     @classmethod

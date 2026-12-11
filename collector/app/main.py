@@ -1,14 +1,16 @@
 """Точка входа Collector: сборка приложения, фоновые циклы (расписание
-или stream-генерация), health, админ-эндпоинты и UI.
+или stream-режим), health, админ-эндпоинты и UI.
 
-Два HTTP-клиента к Core API: CoreApiClient (app.core_client, с rate
-limiter и ретраями НФТ-9) — для чтения UI; отдельный httpx.AsyncClient —
-для конвейера сбора (справочники, доставка publisher'а). Фоновые задачи
-переживают разовые сбои (НФТ-8), повторы доставки — в app.publisher (НФТ-9).
+Два HTTP-клиента: CoreApiClient (app.core_client, с rate limiter и
+ретраями НФТ-9) — для чтения UI; отдельный httpx.AsyncClient — для
+конвейера сбора (справочники, доставка publisher'а, опрос источника).
+Фоновые задачи переживают разовые сбои (НФТ-8), повторы доставки — в
+app.publisher.
 """
 
 import asyncio
 import logging
+import random
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,6 +30,7 @@ from app.error_handlers import register_error_handlers
 from app.health import router as health_router
 from app.logging_setup import setup_logging
 from app.publisher import CoreApiPublisher
+from app.rate_limit import AsyncTokenBucketRateLimiter
 from app.runner import CollectRunner
 from app.ui import router as ui_router
 
@@ -53,7 +56,14 @@ def wire_state(
         dicts,
         RedisDedup(redis_client),
         CoreApiPublisher(http, config.core_api_url, config.core_api_max_retries),
-        MockAdapter(config.mock_dump_path),
+        MockAdapter(
+            config.mock_dump_path,
+            rng=random.Random(config.mock_seed),  # seed встроенного stream-генератора
+        ),
+        # Ограничение частоты запросов к источнику (ТЗ 1.4, 4.5).
+        rate_limiter=AsyncTokenBucketRateLimiter(
+            rate_per_sec=config.rate_limit_rps, capacity=config.rate_limit_burst
+        ),
     )
 
 
@@ -61,7 +71,7 @@ def _start_background(
     runner: CollectRunner, config, stop: asyncio.Event
 ) -> asyncio.Task:
     if config.mock_publish_mode == "stream":
-        # ФТ-1.8: планировщик пакетного сбора отключён; ручной импорт дампа
+        # ФТ-1.8: планировщик пакетного сбора отключён; ручной импорт набора
         # через POST /collect/run остаётся доступным.
         return asyncio.create_task(runner.stream_loop(stop))
     return asyncio.create_task(runner.schedule_loop(stop))
@@ -75,9 +85,15 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             "ADMIN_KEY пуст — служебные маршруты закрыты (fail-closed, НФТ-1/НФТ-3)"
         )
     if settings.mock_mode:
-        logger.info("MOCK_MODE=true — данные из локального mock-источника")
+        logger.info(
+            "MOCK_MODE=true — источник mock: mock-сервер %s, без него встроенный дамп",
+            settings.mock_source_url or "не задан",
+        )
     else:
-        logger.info("MOCK_MODE=false — источник %s", settings.source_api_url)
+        logger.info(
+            "MOCK_MODE=false — внешний источник %s, без него mock",
+            settings.source_api_url or "не задан",
+        )
 
     client = CoreApiClient(
         base_url=settings.core_api_url,
@@ -91,7 +107,10 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     )
     application.state.settings = settings
     application.state.core_client = client
-    async with httpx.AsyncClient(timeout=settings.request_timeout_sec) as http:
+    pipeline_timeout = httpx.Timeout(
+        settings.request_timeout_sec, connect=settings.connect_timeout_sec
+    )
+    async with httpx.AsyncClient(timeout=pipeline_timeout) as http:
         redis_client = redis.from_url(settings.redis_url)
         try:
             wire_state(application, settings, http, redis_client)
@@ -105,6 +124,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             finally:
                 stop.set()
                 await task
+                await application.state.runner.shutdown()
                 logger.info("Collector остановлен")
         finally:
             await redis_client.aclose()

@@ -26,6 +26,10 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "COLLECTOR_ADMIN_KEY",
         "ADMIN_KEY",
         "COLLECTOR_LOG_LEVEL",
+        "SOURCE_API_URL",
+        "SOURCE_API_TOKEN",
+        "MOCK_DUMP_PATH",
+        "CORE_API_MAX_RETRIES",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -112,6 +116,9 @@ def test_settings_fail_fast_on_invalid_values(
         ("CORE_API_URL", "https://"),
         ("CORE_API_URL", "http://"),
         ("MOCK_SOURCE_URL", "https://"),
+        ("MOCK_SOURCE_URL", "avito:8002"),
+        ("SOURCE_API_URL", "ftp://avito.example"),
+        ("SOURCE_API_URL", "http://"),
         ("MOCK_STREAM_MIN_SEC", "40"),
     ]
     for env_key, env_val in bad_cases:
@@ -119,6 +126,27 @@ def test_settings_fail_fast_on_invalid_values(
         with pytest.raises(ValidationError):
             Settings(_env_file=None)
         monkeypatch.delenv(env_key, raising=False)
+
+
+def test_empty_optional_source_settings_mean_not_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Compose передаёт незаданные реквизиты пустыми строками — сервис обязан
+    # стартовать и работать на встроенном mock, а не упасть с ValidationError.
+    for key in ("SOURCE_API_URL", "SOURCE_API_TOKEN", "MOCK_SOURCE_URL"):
+        monkeypatch.setenv(key, "")
+
+    cfg = Settings(_env_file=None)
+
+    assert cfg.source_api_url is None
+    assert cfg.source_api_token is None
+    assert cfg.mock_source_url is None  # mock-сервер не задан — только встроенный дамп
+
+
+def test_empty_core_api_url_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CORE_API_URL", "")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_settings_hide_secrets_from_repr(monkeypatch: pytest.MonkeyPatch) -> None:

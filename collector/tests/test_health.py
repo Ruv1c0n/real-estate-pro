@@ -29,7 +29,7 @@ async def test_ready_ok_dicts_degraded(wired_app, make_settings):
     body = response.json()
     assert body["core_api"] is True
     assert body["redis"] is True
-    # ФТ-2.4 ещё не смержен: справочников нет, но готовность не валят —
+    # Справочники Core API недоступны (404), но готовность не валят —
     # нормализация деградирует (USD-only), а не останавливается.
     assert body["dicts"] is False
 
