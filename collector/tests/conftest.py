@@ -9,10 +9,17 @@ from pathlib import Path
 
 import pytest
 
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
 
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+def load_fixture(name: str):
+    """Фикстура ответа источника (JSON) — без сетевого доступа."""
+    return json.loads((FIXTURES_DIR / name).read_text(encoding="utf-8"))
 
 
 def make_raw(external_id: str = "seed-000001", **overrides) -> dict:
