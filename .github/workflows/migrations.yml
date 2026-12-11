@@ -50,11 +50,16 @@ jobs:
             echo "notifier/migrations пуст — миграций пока нет, пропуск"
             exit 0
           fi
-          for f in $(ls notifier/migrations/*.sql | sort); do
-            echo "== применяю $f"
-            PGPASSWORD=app psql -h localhost -U app -d realestate -v ON_ERROR_STOP=1 -f "$f"
+          # Второй прогон — контроль идемпотентности DO-блоков и IF NOT
+          # EXISTS: без него замена на «очевидный» IF NOT EXISTS вернёт
+          # баг #135 (permission denied) незаметно (issue #144 п.3)
+          for pass in 1 2; do
+            for f in $(ls notifier/migrations/*.sql | sort); do
+              echo "== прогон $pass: применяю $f"
+              PGPASSWORD=app psql -h localhost -U app -d realestate -v ON_ERROR_STOP=1 -f "$f"
+            done
           done
-          echo "Все миграции применены успешно"
+          echo "SQL-миграции применены дважды — идемпотентность подтверждена"
 
   # Alembic-миграции схемы core. DSN явно не задаётся: config.py собирает
   # asyncpg-DSN из POSTGRES_* (app/app@127.0.0.1:5432/realestate) — ровно
