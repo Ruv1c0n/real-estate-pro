@@ -40,7 +40,8 @@ permission denied / must be owner. Пары NOTIFIER_DB_USER/NOTIFIER_DB_PASSWOR
    успех неотличим от «переносить было нечего». Опциональный EXCEPTION
    duplicate_object в DO-блоке 0001 из #144 не делался: тихий пропуск
    атомарного сбоя при гонке параллельных alembic — не та семантика
-   ошибки, которую хочется для схемы.
+   ошибки, которую хочется для схемы. В офлайн-режиме (--sql, экспорт
+   DDL без подключения) лог пропускается: без базы счётчик не узнать.
 
 Идемпотентность: GRANT и ALTER OWNER ... OWNER TO (тот же владелец)
 повторно безопасны; перенос фильтруется по текущему владельцу.
@@ -62,7 +63,7 @@ import logging
 import textwrap
 from collections.abc import Sequence
 
-from alembic import op
+from alembic import context, op
 from sqlalchemy import text
 
 # revision identifiers, used by Alembic.
@@ -143,7 +144,13 @@ $$;
 
 def _log_transfer(bind, target: str) -> None:
     """Лог роли запуска и числа объектов к переносу (issue #144 п.5):
-    без счётчика успех неотличим от «переносить было нечего»."""
+    без счётчика успех неотличим от «переносить было нечего».
+
+    В офлайн-режиме (--sql) запросы не выполняются: execute() без
+    подключения возвращает None, экспорт DDL падал на .scalar().
+    """
+    if context.is_offline_mode():
+        return
     role = bind.execute(text("SELECT current_user")).scalar()
     pending = bind.execute(text(_PENDING_COUNT.format(target=target))).scalar()
     logger.info(

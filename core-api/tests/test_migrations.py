@@ -14,12 +14,16 @@ DSN администратора **изолированного** сервера
 результат: состав схемы core, версию (сверяется с фактическим head),
 роли per-service, изоляцию схем, дефолтные права ALTER DEFAULT PRIVILEGES
 в обе стороны и компенсационные GRANT (0004). Без переменной окружения — skip.
+
+Отдельно проверяется экспорт DDL без подключения к базе (`--sql`): база для
+него не нужна, поэтому он выполняется всегда.
 """
 
 import asyncio
 from pathlib import Path
 
 import asyncpg
+from sqlalchemy.engine import make_url
 
 CORE_API_DIR = Path(__file__).resolve().parents[1]
 
@@ -47,6 +51,10 @@ PROBE_TABLE = "notifier.migration_probe_ownership"
 # путь деплоя per-service; тест гоняет те же файлы после alembic head
 # (issue #144 п.3)
 NOTIFIER_MIGRATIONS = CORE_API_DIR.parent / "notifier" / "migrations"
+
+# Заглушка для офлайн-режима (--sql): подключение не открывается, URL нужен
+# только env.py для конфигурации контекста Alembic
+OFFLINE_DATABASE_URL = "postgresql+asyncpg://app:app@127.0.0.1:5432/realestate"
 
 
 async def _create_probe(conn: asyncpg.Connection) -> None:
@@ -291,3 +299,24 @@ async def _lifecycle(temporary_database, run_alembic) -> None:
         # Повторный upgrade на текущей версии должен быть безопасен.
         await run_alembic(url, "upgrade", "head")
         await _verify_schema(dsn, head, expect_seeded=True)
+
+
+def test_migrations_offline_sql_export(run_alembic) -> None:
+    """Экспорт DDL без подключения к базе (`--sql`) — им собирается SQL для
+    ER-диаграммы (docs/er-diagram.md). В офлайн-режиме у execute() нет
+    результата: запрос ради логирования ронял экспорт на .scalar()
+    (ревью PR #179), а полный цикл выше гоняет миграции только с живой базой.
+    Downgrade проверяется всем диапазоном head:base — в офлайме он требует
+    явного диапазона ревизий."""
+    url = make_url(OFFLINE_DATABASE_URL)
+    upgrade_sql = asyncio.run(run_alembic(url, "upgrade", "head", "--sql"))
+    downgrade_sql = asyncio.run(run_alembic(url, "downgrade", "head:base", "--sql"))
+    assert "CREATE TABLE core.listings" in upgrade_sql, (
+        "экспорт upgrade не содержит DDL схемы core"
+    )
+    assert "DROP TABLE core.listings" in downgrade_sql, (
+        "экспорт downgrade не содержит DDL схемы core"
+    )
+    if HAS_0004:
+        assert "GRANT CREATE ON SCHEMA notifier TO notifier" in upgrade_sql
+        assert "REVOKE CREATE ON SCHEMA notifier FROM notifier" in downgrade_sql
