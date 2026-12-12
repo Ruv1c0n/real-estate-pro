@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlparse
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
@@ -133,24 +133,6 @@ async def health_live(request: Request) -> dict[str, Any]:
         "collect_interval_sec": cfg.collect_interval_sec,
         "rate_limit_rps": cfg.rate_limit_rps,
         "admin_enabled": cfg.admin_enabled,
-    }
-
-
-@router.get("/health/ready")
-async def health_ready(request: Request, response: Response) -> dict[str, Any]:
-    client = get_core_client(request)
-    core_ok = await client.check_health()
-    if not core_ok:
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return {
-            "status": "degraded",
-            "service": "collector",
-            "core_api": False,
-        }
-    return {
-        "status": "ready",
-        "service": "collector",
-        "core_api": True,
     }
 
 

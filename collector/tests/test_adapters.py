@@ -11,7 +11,15 @@ import pytest
 from app.adapters.avito import AvitoApiAdapter, published_moment
 from app.adapters.base import AdapterError, SourceConfigError
 from app.adapters.mock import MockAdapter
-from conftest import load_fixture, make_raw, write_dump
+from conftest import (
+    NOW,
+    FakeSource,
+    load_fixture,
+    make_raw,
+    source_item,
+    source_items,
+    write_dump,
+)
 
 TOKEN = "source-token"
 URL = "http://source.test"
@@ -21,71 +29,6 @@ def make_adapter(handler, **options) -> tuple[AvitoApiAdapter, httpx.AsyncClient
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     adapter = AvitoApiAdapter(URL, options.pop("token", TOKEN), client, **options)
     return adapter, client
-
-
-class FakeSource:
-    """Источник с постраничной выдачей — свежие первыми (contracts.md §4)."""
-
-    def __init__(self, items: list[dict], *, status: int = 200) -> None:
-        self.items = items
-        self.status = status
-        self.pages: list[int] = []
-
-    def publish(self, item: dict) -> None:
-        self.items.insert(0, item)
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        page = int(request.url.params["page"])
-        size = int(request.url.params["size"])
-        self.pages.append(page)
-        if self.status != 200:
-            return httpx.Response(
-                self.status, json={"error": "chaos", "message": "fail"}
-            )
-        start = (page - 1) * size
-        return httpx.Response(
-            200,
-            json={
-                "items": self.items[start : start + size],
-                "total": len(self.items),
-                "page": page,
-                "size": size,
-            },
-        )
-
-
-NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
-
-
-def source_item(item_id: str, published: datetime, **overrides) -> dict:
-    """Элемент ответа источника в форме contracts.md §4."""
-    item = {
-        "id": item_id,
-        "deal_type": "rent",
-        "title": "2-к квартира, 45 м²",
-        "price": 450,
-        "currency": "USD",
-        "country": "BY",
-        "city": "Minsk",
-        "address": "Минск, ул. Мира, 5",
-        "rooms": 2,
-        "area": 45.0,
-        "floor": 3,
-        "description": "Описание",
-        "images": [],
-        "published_at": published.isoformat(),
-        "url": f"http://source.test/item/{item_id}",
-    }
-    item.update(overrides)
-    return item
-
-
-def source_items(count: int = 5) -> list[dict]:
-    """count записей, от свежей к старой: NOW, NOW-1 ч, NOW-2 ч…"""
-    return [
-        source_item(str(number), NOW - timedelta(hours=number - 1))
-        for number in range(1, count + 1)
-    ]
 
 
 # --- AvitoApiAdapter: реквизиты и преобразование фикстур -------------------
