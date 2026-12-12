@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import httpx
 import pytest
@@ -89,6 +91,49 @@ def test_core_client_retries_429_with_retry_after_cap() -> None:
     assert attempts == 2
     assert delays == [3.0]
     assert currencies == [{"code": "USD", "rate_to_usd": 1}]
+
+
+def test_core_client_retries_429_with_http_date_retry_after() -> None:
+    # HTTP-дата разбирается тем же app.retry, что и Retry-After доставки.
+    attempts = 0
+    delays: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            retry_after = format_datetime(
+                datetime.now(UTC) + timedelta(days=1), usegmt=True
+            )
+            return httpx.Response(
+                429,
+                headers={"Retry-After": retry_after},
+                json={"error": "rate_limited", "message": "too many requests"},
+            )
+        return httpx.Response(200, json=[])
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    client = CoreApiClient(
+        base_url="http://core-api.test",
+        timeout_sec=3.0,
+        rate_limiter=AsyncTokenBucketRateLimiter(rate_per_sec=100.0, capacity=10),
+        max_retries=2,
+        retry_backoff_sec=0.1,
+        sleeper=fake_sleep,
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def run() -> list[dict]:
+        try:
+            return await client.list_countries()
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(run()) == []
+    assert attempts == 2
+    assert delays == [3.0]  # сутки паузы — не дольше таймаута вызова
 
 
 def test_core_client_does_not_retry_422_validation_error() -> None:

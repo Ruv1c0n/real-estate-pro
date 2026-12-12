@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from app.rate_limit import AsyncTokenBucketRateLimiter
+from app.retry import parse_retry_after
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
 
@@ -19,18 +20,6 @@ class CoreApiError(Exception):
     status_code: int
     error_code: str
     message: str
-
-
-def _parse_retry_after(raw: str | None, max_wait_sec: float) -> float | None:
-    if not raw:
-        return None
-    try:
-        delay = float(raw.strip())
-    except ValueError:
-        return None
-    if delay < 0:
-        return 0.0
-    return min(delay, max_wait_sec)
 
 
 class CoreApiClient:
@@ -82,12 +71,10 @@ class CoreApiClient:
         self, attempt: int, response: httpx.Response | None = None
     ) -> float:
         if response is not None and response.status_code == 429:
-            parsed = _parse_retry_after(
-                response.headers.get("retry-after"),
-                self._timeout_sec,
-            )
+            # Retry-After учитывается, но не дольше таймаута вызова.
+            parsed = parse_retry_after(response.headers.get("retry-after"))
             if parsed is not None:
-                return parsed
+                return min(parsed, self._timeout_sec)
         return min(self._retry_backoff_sec * (2**attempt), self._timeout_sec)
 
     async def _get_json_with_retries(
