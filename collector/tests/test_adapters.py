@@ -243,7 +243,9 @@ async def test_fetch_new_reads_pages_until_watermark_oldest_first():
     await client.aclose()
 
     assert [raw.external_id for raw in raws] == ["6", "7", "8"]  # старые вперёд
-    assert source.pages == [1, 2]  # вторая страница дошла до отметки и остановилась
+    # Третья страница старше отметки — на ней обход остановился; вторая
+    # закончилась на отметке, и по равенству читается дальше.
+    assert source.pages == [1, 2, 3]
 
 
 @pytest.mark.anyio
@@ -256,6 +258,57 @@ async def test_fetch_new_same_second_record_delivered_once():
     source.publish(source_item("6", NOW))
     assert [raw.external_id for raw in await adapter.fetch_new()] == ["6"]
     assert await adapter.fetch_new() == []
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_fetch_new_same_moment_record_on_next_page_is_not_lost():
+    source = FakeSource(
+        [
+            source_item("1", NOW),
+            source_item("2", NOW),
+            source_item("3", NOW - timedelta(hours=1)),
+            source_item("4", NOW - timedelta(hours=2)),
+        ]
+    )
+    adapter, client = make_adapter(source.handler, page_size=2)
+    await adapter.fetch_new()  # отметка — NOW; записи её момента: «1» и «2»
+
+    # Новая запись опубликована в тот же момент, что и отметка, и источник
+    # ставит её после старых с тем же временем: она первая на второй странице.
+    source.items.insert(2, source_item("9", NOW))
+    source.pages.clear()
+
+    assert [raw.external_id for raw in await adapter.fetch_new()] == ["9"]
+    assert source.pages == [1, 2]
+    assert await adapter.fetch_new() == []  # повторно та же запись не отдаётся
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_fetch_new_first_call_reads_whole_watermark_moment():
+    # Записи момента отметки уходят на вторую страницу.
+    source = FakeSource(
+        [
+            source_item("1", NOW),
+            source_item("2", NOW),
+            source_item("3", NOW),
+            source_item("4", NOW - timedelta(hours=1)),
+            source_item("5", NOW - timedelta(hours=2)),
+        ]
+    )
+    adapter, client = make_adapter(source.handler, page_size=2)
+
+    assert await adapter.fetch_new() == []
+    assert source.pages == [1, 2]  # первый вызов дошёл до конца момента отметки
+    # Запись «3» накоплена к моменту отметки — поток её не повторяет.
+    assert await adapter.fetch_new() == []
+
+    # Новый момент отметки тянется на третью страницу — читается до конца.
+    source.items.insert(3, source_item("9", NOW))
+    source.pages.clear()
+    assert [raw.external_id for raw in await adapter.fetch_new()] == ["9"]
+    assert source.pages == [1, 2, 3]
     await client.aclose()
 
 
