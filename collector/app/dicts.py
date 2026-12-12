@@ -6,10 +6,12 @@
     GET /api/v1/sources           → [{code, name}]
     GET /api/v1/currencies        → [{code, rate_to_usd}]
 
-Снимок обновляется не чаще раза в REFRESH_TTL_SECONDS. Если Core API не
-отвечает, refresh() возвращает последний удачный снимок, а пока его нет —
-None: нормализация деградирует до записей в USD (см. app/normalize.py) и
-восстанавливается сама, без перезапуска.
+Снимок обновляется не чаще раза в REFRESH_TTL_SECONDS. Ответ проверяется
+целиком до замены снимка: запись не по формату (null в списке, курс не
+положительным числом) — снимок не заменяется. Если Core API не отвечает или
+ответ некорректен, refresh() возвращает последний удачный снимок, а пока
+его нет — None: нормализация деградирует до записей в USD (см.
+app/normalize.py) и восстанавливается сама, без перезапуска.
 """
 
 import logging
@@ -28,6 +30,36 @@ REFRESH_TTL_SECONDS = 300.0
 def _key(name: str) -> str:
     """Ключ поиска написания города: без регистра и лишних пробелов (ТЗ 3.7)."""
     return " ".join(str(name).split()).casefold()
+
+
+def _entry(item: object, where: str) -> dict:
+    """Элемент списка справочника — объект; иначе ответ не принимается."""
+    if not isinstance(item, dict):
+        raise TypeError(f"{where}: ожидался объект, а {type(item).__name__}")
+    return item
+
+
+def _text(entry: dict, field: str, where: str) -> str:
+    """Обязательное строковое поле элемента — непустая строка."""
+    value = entry.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise TypeError(f"{where}: поле {field} — не непустая строка ({value!r})")
+    return value
+
+
+def _rate(entry: dict, where: str) -> Decimal:
+    """Курс к USD — положительное число (core.currencies: CHECK rate_to_usd > 0)."""
+    value = entry.get("rate_to_usd")
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError(f"{where}: поле rate_to_usd — не число ({value!r})")
+    rate = Decimal(str(value))
+    if not rate.is_finite() or rate <= 0:
+        raise ValueError(f"{where}: курс не положителен ({value!r})")
+    return rate
+
+
+def _is_str_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(alias, str) for alias in value)
 
 
 class DictsSnapshot:
@@ -102,34 +134,40 @@ class DictsService:
             return None
         return DictsSnapshot(countries, cities, currencies, sources)
 
-    async def _fetch_codes(self, path: str) -> list[str]:
-        response = await self._client.get(f"{self._base_url}{path}")
+    async def _get_list(
+        self, path: str, params: dict | None = None, where: str | None = None
+    ) -> list:
+        """Ответ справочника — массив; иначе ответ не принимается."""
+        response = await self._client.get(f"{self._base_url}{path}", params=params)
         response.raise_for_status()
         items = response.json()
         if not isinstance(items, list):
-            raise TypeError(f"{path}: ожидался массив")
-        return [str(item["code"]) for item in items]
+            raise TypeError(f"{where or path}: ожидался массив")
+        return items
+
+    async def _fetch_codes(self, path: str) -> list[str]:
+        items = await self._get_list(path)
+        return [_text(_entry(item, path), "code", path) for item in items]
 
     async def _fetch_currencies(self) -> dict[str, Decimal]:
-        response = await self._client.get(f"{self._base_url}/api/v1/currencies")
-        response.raise_for_status()
-        items = response.json()
-        if not isinstance(items, list):
-            raise TypeError("/api/v1/currencies: ожидался массив")
+        path = "/api/v1/currencies"
         rates: dict[str, Decimal] = {}
-        for item in items:
-            rates[str(item["code"])] = Decimal(str(item["rate_to_usd"]))
+        for item in await self._get_list(path):
+            entry = _entry(item, path)
+            rates[_text(entry, "code", path)] = _rate(entry, path)
         return rates
 
     async def _fetch_cities(self, countries: list[str]) -> list[dict]:
         cities: list[dict] = []
         for country in countries:
-            response = await self._client.get(
-                f"{self._base_url}/api/v1/cities", params={"country": country}
-            )
-            response.raise_for_status()
-            items = response.json()
-            if not isinstance(items, list):
-                raise TypeError(f"/api/v1/cities?country={country}: ожидался массив")
-            cities.extend(items)
+            where = f"/api/v1/cities?country={country}"
+            items = await self._get_list("/api/v1/cities", {"country": country}, where)
+            for item in items:
+                entry = _entry(item, where)
+                _text(entry, "country", where)
+                _text(entry, "name", where)
+                aliases = entry.get("aliases")  # могут отсутствовать
+                if aliases is not None and not _is_str_list(aliases):
+                    raise TypeError(f"{where}: поле aliases — не массив строк")
+                cities.append(entry)
         return cities
