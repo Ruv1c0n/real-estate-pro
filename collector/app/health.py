@@ -1,11 +1,16 @@
 """Readiness-эндпоинт collector'а (НФТ-8): /health/ready — готовность
 (Core API и Redis). Живость — /health и /health/live в app.ui.
-Справочники отражаются в ответе, но готовность не валят: нормализация
-деградирует (USD-записи проходят), а не останавливается."""
+Core API проверяется его собственной готовностью (CoreApiClient.check_health
+— короткий таймаут, вне лимита пользовательских запросов). Вся проба
+целиком ограничена COLLECTOR_HEALTH_TIMEOUT_SEC: не завершившаяся в срок
+проверка считается проваленной. Справочники отражаются в ответе, но
+готовность не валят: нормализация деградирует (USD-записи проходят),
+а не останавливается."""
 
+import asyncio
 import logging
+from collections.abc import Awaitable
 
-import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -13,34 +18,34 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["health"])
 
-_PROBE_TIMEOUT_SECONDS = 2.0
-
 
 @router.get("/health/ready")
 async def ready(request: Request) -> JSONResponse:
     settings = request.app.state.settings
-    core_ok = await _probe(request.app.state.http, f"{settings.core_api_url}/health")
-    redis_ok = await _probe_redis(request.app.state.redis)
-    dicts_ok = request.app.state.dicts.snapshot is not None
-    ready_ok = core_ok and redis_ok
+    limit = settings.health_timeout_sec
+    core_ok, redis_ok = await asyncio.gather(
+        _within(limit, request.app.state.core_client.check_health()),
+        _within(limit, _probe_redis(request.app.state.redis)),
+    )
+    ready_ok = core_ok is True and redis_ok is True
     return JSONResponse(
         {
             "status": "ok" if ready_ok else "degraded",
-            "core_api": core_ok,
+            "core_api": core_ok,  # None — проверка не завершилась в срок
             "redis": redis_ok,
-            "dicts": dicts_ok,
+            "dicts": request.app.state.dicts.snapshot is not None,
         },
         status_code=200 if ready_ok else 503,
     )
 
 
-async def _probe(client: httpx.AsyncClient, url: str) -> bool:
-    """200 у /health Core API — он жив вместе со своими зависимостями."""
+async def _within(limit: float, probe: Awaitable[bool]) -> bool | None:
+    """Результат проверки или None, если она не завершилась за limit секунд."""
     try:
-        response = await client.get(url, timeout=_PROBE_TIMEOUT_SECONDS)
-    except httpx.HTTPError:
-        return False
-    return response.status_code == 200
+        return await asyncio.wait_for(probe, timeout=limit)
+    except TimeoutError:
+        logger.warning("Readiness-проверка не завершилась за %.1f с", limit)
+        return None
 
 
 async def _probe_redis(redis_client) -> bool:

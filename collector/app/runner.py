@@ -13,6 +13,11 @@ stream-режим и подмена источника (ФТ-1.2, 1.4, 1.5, 1.6,
 Параллельные циклы одного источника не допускаются (ФТ-1.4): активный
 запуск блокирует start_cycle (409 у POST /collect/run); тик расписания и
 итерация stream в это время пропускаются.
+
+Недоставленное в stream-режиме (повторы исчерпаны) остаётся в очереди до
+следующих итераций: отметка чтения источника уже сдвинута, и повторно он
+эту запись не отдаст. Очередь живёт в памяти до доставки или перезапуска
+сервиса.
 """
 
 import asyncio
@@ -125,7 +130,9 @@ class CollectRunner:
         self._cycle_lock = asyncio.Lock()
         self._down: set[int] = set()  # источники, по которым уже сказали «недоступен»
         self.stream_stats = StreamStats()
+        self._pending: list[RawListing] = []  # недоставленное stream, старые вперёд
         self._mock_server, self._external = None, None
+        self._external_unconfigured = False  # внешний API ожидался, но не задан
         self._configure_sources()
 
     # --- Источники (ФТ-1.2) ------------------------------------------------
@@ -157,6 +164,7 @@ class CollectRunner:
             )
         except SourceConfigError as exc:
             # Сервис явно сообщает об ошибке и переходит на mock.
+            self._external_unconfigured = True
             logger.error(
                 "MOCK_MODE=false, но внешний источник не настроен (%s) — "
                 "сбор идёт из mock (ФТ-1.2)",
@@ -231,11 +239,18 @@ class CollectRunner:
             run.finished_at = _now_iso()
             self._active = False
 
-    async def shutdown(self, grace: float = _SHUTDOWN_GRACE_SEC) -> None:
-        """Завершение сервиса (НФТ-9): активный цикл получает grace секунд,
-        затем отменяется. Недоставленное не помечается в дедупе и будет
-        обработано повторным запуском; идемпотентный API не даст дубля."""
-        pending = [task for task in self._tasks if not task.done()]
+    async def shutdown(
+        self, grace: float | None = None, background: asyncio.Task | None = None
+    ) -> None:
+        """Завершение сервиса (НФТ-9): фоновая задача (расписание или stream)
+        и активный цикл получают общий grace секунд, затем отменяются —
+        зависшая итерация не мешает остановке. Недоставленное не помечается
+        в дедупе и будет обработано повторным запуском; идемпотентный API
+        не даст дубля."""
+        grace = _SHUTDOWN_GRACE_SEC if grace is None else grace
+        pending = {task for task in self._tasks if not task.done()}
+        if background is not None and not background.done():
+            pending.add(background)
         if not pending:
             return
         _done, still_running = await asyncio.wait(pending, timeout=grace)
@@ -297,7 +312,9 @@ class CollectRunner:
                 self._note_down(adapter, exc)
                 continue
             self._note_up(adapter)
-            run.fallback_used = position > 0
+            # Подмена — и когда выбранный настройками внешний API не задан:
+            # тогда mock оказывается первым в цепочке.
+            run.fallback_used = position > 0 or self._external_unconfigured
             return adapter, raws
         run.status = "failed"
         run.error = "все источники недоступны: " + "; ".join(errors)
@@ -395,6 +412,7 @@ class CollectRunner:
             try:
                 await self.stream_tick()
             except asyncio.CancelledError:
+                logger.warning("Stream-итерация остановлена при завершении сервиса")
                 raise
             except Exception:
                 logger.exception("Stream-итерация завершилась ошибкой")
@@ -406,16 +424,30 @@ class CollectRunner:
                 pass  # интервал прошёл — следующая запись
 
     async def stream_tick(self) -> list[RawListing]:
-        """Одна итерация потока: забирает у источника новое и доставляет."""
+        """Одна итерация потока: забирает у источника новое и доставляет.
+
+        Недоставленное прошлых итераций идёт первым и повторяется на каждом
+        тике, пока не будет доставлено или отклонено: отметка чтения
+        источника уже сдвинута, повторно он эту запись не отдаст.
+        """
         if self._cycle_lock.locked():
             logger.debug("Stream-итерация пропущена: идёт пакетный цикл")
             return []
         async with self._cycle_lock:
             raws, source = await self._fetch_stream()
-            snapshot = await self._dicts.refresh()
-            for raw in raws:
-                self._count_stream(raw, *await self._deliver(raw, snapshot))
             self.stream_stats.last_source = source.code
+            snapshot = await self._dicts.refresh()
+            queue = [*self._pending, *raws]
+            for index, raw in enumerate(queue):
+                # Пока запись не обработана, очередь начинается с неё: при любом
+                # исходе (отказ Core API, неожиданная ошибка, отмена) она и
+                # остаток остаются недоставленными.
+                self._pending = queue[index:]
+                outcome, reason = await self._deliver(raw, snapshot)
+                self._count_stream(raw, outcome, reason)
+                if outcome == "failed":
+                    break  # Core API недоступен — остаток ждёт следующего тика
+                self._pending = queue[index + 1 :]
             return raws
 
     async def _fetch_stream(self) -> tuple[list[RawListing], ListingAdapter]:

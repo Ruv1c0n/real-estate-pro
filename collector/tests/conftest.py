@@ -17,10 +17,12 @@ import httpx
 import pytest
 from app.adapters.mock import MockAdapter
 from app.config import Settings
+from app.core_client import CoreApiClient
 from app.dedup import RedisDedup
 from app.dicts import DictsService
 from app.main import app as collector_app
 from app.main import wire_state
+from app.rate_limit import AsyncTokenBucketRateLimiter
 from app.runner import CollectRunner
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -97,7 +99,7 @@ class FakeCoreApi:
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
-        if path == "/health":
+        if path in ("/health", "/health/ready"):
             return httpx.Response(200, json={"status": "ok"})
         if request.method == "POST" and path == "/api/v1/listings":
             return self._post(request)
@@ -330,12 +332,23 @@ async def wired_app():
                 _routes(settings, handler, source_handler, external_handler)
             )
         )
-        wire_state(collector_app, settings, core, redis or FakeRedis())
+        # Клиент чтения (UI, readiness) — поверх тех же маршрутов.
+        core_client = CoreApiClient(
+            base_url=settings.core_api_url,
+            health_timeout_sec=settings.health_timeout_sec,
+            rate_limiter=AsyncTokenBucketRateLimiter(
+                rate_per_sec=settings.rate_limit_rps, capacity=settings.rate_limit_burst
+            ),
+            transport=httpx.MockTransport(
+                _routes(settings, handler, source_handler, external_handler)
+            ),
+        )
+        wire_state(collector_app, settings, core, redis or FakeRedis(), core_client)
         asgi = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=collector_app),
             base_url="http://collector.test",
         )
-        clients.extend([core, asgi])
+        clients.extend([core, core_client, asgi])
         return asgi
 
     yield factory

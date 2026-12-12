@@ -2,8 +2,9 @@
 или stream-режим), health, админ-эндпоинты и UI.
 
 Два HTTP-клиента: CoreApiClient (app.core_client, с rate limiter и
-ретраями НФТ-9) — для чтения UI; отдельный httpx.AsyncClient — для
-конвейера сбора (справочники, доставка publisher'а, опрос источника).
+ретраями НФТ-9) — для чтения UI и readiness-пробы Core API; отдельный
+httpx.AsyncClient — для конвейера сбора (справочники, доставка
+publisher'а, опрос источника).
 Фоновые задачи переживают разовые сбои (НФТ-8), повторы доставки — в
 app.publisher.
 """
@@ -42,6 +43,7 @@ def wire_state(
     config,
     http: httpx.AsyncClient,
     redis_client,
+    core_client: CoreApiClient,
 ) -> None:
     """Создаёт общие компоненты конвейера на app.state. Вынесено отдельно,
     чтобы тесты могли подставить fake-клиенты перед сборкой runner."""
@@ -49,6 +51,7 @@ def wire_state(
     application.state.settings = config
     application.state.http = http
     application.state.redis = redis_client
+    application.state.core_client = core_client
     application.state.dicts = dicts
     application.state.runner = CollectRunner(
         config,
@@ -75,6 +78,32 @@ def _start_background(
         # через POST /collect/run остаётся доступным.
         return asyncio.create_task(runner.stream_loop(stop))
     return asyncio.create_task(runner.schedule_loop(stop))
+
+
+@asynccontextmanager
+async def run_app(
+    application: FastAPI,
+    config,
+    http: httpx.AsyncClient,
+    redis_client,
+    core_client: CoreApiClient,
+) -> AsyncIterator[None]:
+    """Работа приложения на готовых клиентах: сборка конвейера, прогрев
+    справочников, фоновая задача (расписание или stream) и остановка."""
+    wire_state(application, config, http, redis_client, core_client)
+    # Прогрев справочников; недоступность — не фатальна.
+    await application.state.dicts.refresh()
+    stop = asyncio.Event()
+    task = _start_background(application.state.runner, config, stop)
+    logger.info("Collector запущен")
+    try:
+        yield
+    finally:
+        stop.set()
+        # Фоновая задача и активный цикл — под общим лимитом: зависшая
+        # stream-итерация не мешает сервису остановиться (НФТ-9).
+        await application.state.runner.shutdown(background=task)
+        logger.info("Collector остановлен")
 
 
 @asynccontextmanager
@@ -105,27 +134,14 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         max_retries=settings.http_max_retries,
         retry_backoff_sec=settings.retry_backoff_sec,
     )
-    application.state.settings = settings
-    application.state.core_client = client
     pipeline_timeout = httpx.Timeout(
         settings.request_timeout_sec, connect=settings.connect_timeout_sec
     )
     async with httpx.AsyncClient(timeout=pipeline_timeout) as http:
         redis_client = redis.from_url(settings.redis_url)
         try:
-            wire_state(application, settings, http, redis_client)
-            # Прогрев справочников; недоступность — не фатальна.
-            await application.state.dicts.refresh()
-            stop = asyncio.Event()
-            task = _start_background(application.state.runner, settings, stop)
-            logger.info("Collector запущен")
-            try:
+            async with run_app(application, settings, http, redis_client, client):
                 yield
-            finally:
-                stop.set()
-                await task
-                await application.state.runner.shutdown()
-                logger.info("Collector остановлен")
         finally:
             await redis_client.aclose()
             await client.aclose()

@@ -4,21 +4,28 @@
 import asyncio
 import time
 from datetime import timedelta
+from pathlib import Path
 
+import httpx
 import pytest
+from app.core_client import CoreApiClient
 from app.dedup import DEDUP_SET_KEY, url_hash
-from app.main import _start_background
+from app.main import _start_background, run_app
+from app.main import app as collector_app
 from app.publisher import DeliveryResult
 from app.runner import RunInProgressError
 from conftest import (
     MOCK_SOURCE,
     NOW,
+    FakeCoreApi,
     FakeRedis,
     FakeSource,
     make_raw,
+    routed,
     source_item,
     source_items,
     wait_run_done,
+    write_dump,
 )
 
 CREATED = (DeliveryResult.CREATED, None)
@@ -218,6 +225,8 @@ async def test_external_api_without_credentials_reports_and_uses_mock(
     # ФТ-1.2: об ошибке сказано явно, сбор ушёл в mock с source=mock.
     assert any("не настроен" in m for m in caplog.messages)
     assert run.source_used == "mock" and run.status == "completed"
+    # Ожидаемый внешний API заменён mock-ом, пусть тот и первый в цепочке.
+    assert run.fallback_used is True
     assert {payload["source"] for payload in publisher.sent} == {"mock"}
     assert server.authorization == [
         None
@@ -396,6 +405,49 @@ async def test_shutdown_cancels_stuck_cycle_and_reports_it(make_settings, make_r
     release.set()
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["batch", "stream"])
+async def test_app_stops_while_core_api_does_not_respond(
+    make_settings, monkeypatch, caplog, mode
+):
+    """Остановка приложения при зависшей доставке (Core API не отвечает):
+    фоновая задача и активный цикл — под общим лимитом, затем отмена."""
+    monkeypatch.setattr("app.runner._SHUTDOWN_GRACE_SEC", 0.05)
+    caplog.set_level("WARNING", logger="app.runner")
+    settings = make_settings(MOCK_PUBLISH_MODE=mode)
+    write_dump(Path(settings.mock_dump_path), [make_raw("seed-1")])
+    core_api = FakeCoreApi()
+    hung, release = asyncio.Event(), asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            hung.set()
+            await release.wait()  # Core API не отвечает — доставка висит
+        return core_api.handler(request)
+
+    routes = routed(**{"core-api.test": handler})
+    core_client = CoreApiClient(
+        base_url=settings.core_api_url, transport=httpx.MockTransport(routes)
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(routes)) as http:
+        async with run_app(collector_app, settings, http, FakeRedis(), core_client):
+            await asyncio.wait_for(hung.wait(), timeout=3)  # доставка зависла
+            started = time.monotonic()
+        stopped_after = time.monotonic() - started
+    release.set()
+    await core_client.aclose()
+
+    assert stopped_after < 2  # лимит истёк — задачи отменены, сервис остановлен
+    stopped = "остановлен" if mode == "batch" else "остановлена"  # цикл / итерация
+    assert any(f"{stopped} при завершении сервиса" in m for m in caplog.messages)
+    background = ("schedule_loop", "stream_loop", "_run_cycle")
+    assert not [
+        task
+        for task in asyncio.all_tasks()
+        if task.get_coro().__name__ in background and not task.done()
+    ]
+
+
 # --- Stream-режим (ФТ-1.8) --------------------------------------------------
 
 
@@ -440,6 +492,136 @@ async def test_stream_tick_polls_mock_server_for_new_records(
 
     assert len(publisher.sent) == 1
     assert runner.stream_stats.sent == 1 and runner.stream_stats.last_source == "mock"
+
+
+@pytest.mark.anyio
+async def test_stream_undelivered_record_is_retried_next_tick(
+    make_settings, make_runner
+):
+    # Core API отказал в одной итерации и восстановился к следующей. Отметка
+    # чтения источника уже сдвинута — повторно он эту запись не отдаст.
+    publisher = StubPublisher(
+        (DeliveryResult.EXHAUSTED, "HTTP 500 после 6 попыток"), CREATED
+    )
+    server = FakeSource()
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+    await runner.stream_tick()  # первый вызов — только отметка чтения
+    server.publish(source_item("gen-000001", NOW + timedelta(minutes=1)))
+
+    first = await runner.stream_tick()  # повторы исчерпаны
+    second = await runner.stream_tick()  # Core API восстановился
+    await core.aclose()
+
+    assert [raw.external_id for raw in first] == ["gen-000001"]
+    assert second == []  # источник повторно запись не отдаёт
+    sent = [payload["external_id"] for payload in publisher.sent]
+    assert sent == ["gen-000001", "gen-000001"]  # та же запись доставлена позже
+    assert runner.stream_stats.sent == 1 and runner.stream_stats.failed == 1
+
+
+@pytest.mark.anyio
+async def test_stream_tick_keeps_rest_pending_until_core_api_recovers(
+    make_settings, make_runner
+):
+    publisher = StubPublisher(
+        (DeliveryResult.EXHAUSTED, "сеть: connection refused"), CREATED
+    )
+    server = FakeSource()
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+    await runner.stream_tick()
+    for number in (1, 2, 3):
+        server.publish(
+            source_item(f"gen-00000{number}", NOW + timedelta(minutes=number))
+        )
+
+    raws = await runner.stream_tick()
+    assert [raw.external_id for raw in raws] == [
+        "gen-000001",
+        "gen-000002",
+        "gen-000003",
+    ]
+    assert len(publisher.sent) == 1  # остаток не шлётся в недоступный Core API
+
+    assert await runner.stream_tick() == []
+    await core.aclose()
+
+    sent = [payload["external_id"] for payload in publisher.sent]
+    assert sent == [
+        "gen-000001",
+        "gen-000001",
+        "gen-000002",
+        "gen-000003",
+    ]  # старые вперёд
+    assert runner.stream_stats.sent == 3
+
+
+@pytest.mark.anyio
+async def test_stream_record_rejected_by_core_api_is_not_retried(
+    make_settings, make_runner
+):
+    publisher = StubPublisher(CREATED)
+    publisher.rejected = {"gen-000001"}
+    server = FakeSource()
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+    await runner.stream_tick()
+    server.publish(source_item("gen-000001", NOW + timedelta(minutes=1)))
+
+    await runner.stream_tick()
+    assert await runner.stream_tick() == []
+    await core.aclose()
+
+    sent = [payload["external_id"] for payload in publisher.sent]
+    assert sent == ["gen-000001"]  # 4xx повтором не исправится — в очередь не входит
+
+
+@pytest.mark.anyio
+async def test_stream_record_survives_unexpected_error_in_tick(
+    make_settings, make_runner
+):
+    class CrashingPublisher:
+        """Первую отправку роняет неожиданной ошибкой — не результатом доставки."""
+
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+            self.broken = True
+
+        async def send(self, payload: dict):
+            if self.broken:
+                self.broken = False
+                raise RuntimeError("внутренняя ошибка")
+            self.sent.append(payload)
+            return CREATED
+
+    server = FakeSource()
+    publisher = CrashingPublisher()
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+    await runner.stream_tick()
+    server.publish(source_item("gen-000001", NOW + timedelta(minutes=1)))
+
+    with pytest.raises(RuntimeError):
+        await runner.stream_tick()  # ошибка посреди итерации
+
+    assert await runner.stream_tick() == []
+    await core.aclose()
+
+    sent = [payload["external_id"] for payload in publisher.sent]
+    assert sent == ["gen-000001"]  # ошибка внутри итерации запись не теряет
 
 
 @pytest.mark.anyio
