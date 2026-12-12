@@ -118,10 +118,18 @@ class AvitoApiAdapter(ListingAdapter):
         свежие записи он отдаёт первыми, поэтому «новое» — опубликованное
         позже отметки прошлого вызова. Первый вызов только ставит отметку:
         накопленный набор загружается batch-циклом, а не потоком.
+
+        Граница обхода — отметка (при первом вызове — самое свежее первой
+        страницы). Следующая страница запрашивается, пока страница не
+        окажется целиком старше границы: записи, опубликованные в один
+        момент с границей, могут продолжаться на следующей странице, поэтому
+        равенство обход не останавливает. Так отметка знает все записи
+        своего момента, а новая запись с тем же временем не теряется.
         """
         fresh: list[tuple[datetime, RawListing]] = []
         top: datetime | None = None
         at_top: set[str] = set()
+        boundary = self._watermark
         for page in range(1, self._max_pages + 1):
             items, _total = await self._get_page(page)
             stamped = self._stamp(items, page)
@@ -143,12 +151,12 @@ class AvitoApiAdapter(ListingAdapter):
                     # Опубликовано в ту же секунду, что и отметка, но позже неё.
                     fresh.append((moment, raw))
                     self._at_watermark.add(raw.external_id)
-            if self._watermark is None:
-                break  # первый вызов — только ставим отметку
+            if len(items) < self._page_size:
+                break  # последняя страница источника
+            if boundary is None:
+                boundary = top  # первый вызов — только ставим отметку
             oldest = stamped[-1][0] if stamped else None
-            if len(items) < self._page_size or (
-                oldest is not None and oldest <= self._watermark
-            ):
+            if boundary is None or (oldest is not None and oldest < boundary):
                 break
         if top is not None and (self._watermark is None or top > self._watermark):
             # Отметка идёт только вперёд: после сброса источника его «старый»
