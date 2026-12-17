@@ -11,6 +11,9 @@ from app.rate_limit import AsyncTokenBucketRateLimiter
 from app.retry import parse_retry_after
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+# Ответы, для которых учитывается Retry-After (RFC 9110 §10.2.3): 429 —
+# «слишком много запросов», 503 — «сервис недоступен, повторите через…».
+_RETRY_AFTER_STATUS_CODES = frozenset({429, 503})
 
 
 @dataclass(frozen=True)
@@ -69,12 +72,16 @@ class CoreApiClient:
 
     def _retry_delay(
         self, attempt: int, response: httpx.Response | None = None
-    ) -> float:
-        if response is not None and response.status_code == 429:
-            # Retry-After учитывается, но не дольше таймаута вызова.
+    ) -> float | None:
+        """Задержка до повтора; None — повтор невозможен: пауза из
+        Retry-After дольше бюджета вызова, сокращать её нельзя (как и
+        publisher не режет паузу до потолка), попытка завершается
+        исходной ошибкой.
+        """
+        if response is not None and response.status_code in _RETRY_AFTER_STATUS_CODES:
             parsed = parse_retry_after(response.headers.get("retry-after"))
             if parsed is not None:
-                return min(parsed, self._timeout_sec)
+                return None if parsed > self._timeout_sec else parsed
         return min(self._retry_backoff_sec * (2**attempt), self._timeout_sec)
 
     async def _get_json_with_retries(
@@ -138,6 +145,8 @@ class CoreApiClient:
                     and attempt < self._max_retries
                 ):
                     delay = self._retry_delay(attempt, response)
+                    if delay is None:
+                        raise err  # Retry-After дольше бюджета вызова
                     if delay > 0:
                         await self._sleeper(delay)
                     last_exc = err

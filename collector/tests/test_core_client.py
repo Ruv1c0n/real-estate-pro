@@ -50,7 +50,8 @@ def test_rate_limiter_rejects_invalid_params() -> None:
         asyncio.run(limiter.acquire(tokens=3))
 
 
-def test_core_client_retries_429_with_retry_after_cap() -> None:
+def test_core_client_retries_429_honors_retry_after() -> None:
+    # Пауза в пределах бюджета вызова: ждём ровно указанное, не бэкофф.
     attempts = 0
     delays: list[float] = []
 
@@ -60,7 +61,7 @@ def test_core_client_retries_429_with_retry_after_cap() -> None:
         if attempts == 1:
             return httpx.Response(
                 429,
-                headers={"Retry-After": "120"},
+                headers={"Retry-After": "2"},
                 json={"error": "rate_limited", "message": "too many requests"},
             )
         return httpx.Response(
@@ -89,12 +90,53 @@ def test_core_client_retries_429_with_retry_after_cap() -> None:
 
     currencies = asyncio.run(run())
     assert attempts == 2
-    assert delays == [3.0]
+    assert delays == [2.0]
     assert currencies == [{"code": "USD", "rate_to_usd": 1}]
 
 
-def test_core_client_retries_429_with_http_date_retry_after() -> None:
-    # HTTP-дата разбирается тем же app.retry, что и Retry-After доставки.
+def test_core_client_aborts_when_retry_after_exceeds_timeout() -> None:
+    # Retry-After: 120 при таймауте вызова 3 с: паузу сокращать нельзя,
+    # попытка завершается исходной ошибкой (429) без повторного запроса.
+    attempts = 0
+    delays: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "120"},
+            json={"error": "rate_limited", "message": "too many requests"},
+        )
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    client = CoreApiClient(
+        base_url="http://core-api.test",
+        timeout_sec=3.0,
+        rate_limiter=AsyncTokenBucketRateLimiter(rate_per_sec=100.0, capacity=10),
+        max_retries=2,
+        retry_backoff_sec=0.1,
+        sleeper=fake_sleep,
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def run() -> None:
+        try:
+            await client.list_currencies()
+        finally:
+            await client.aclose()
+
+    with pytest.raises(CoreApiError) as exc_info:
+        asyncio.run(run())
+    assert exc_info.value.status_code == 429
+    assert attempts == 1
+    assert delays == []
+
+
+def test_core_client_retries_503_with_retry_after() -> None:
+    # 503 тоже несёт Retry-After — раньше он учитывался только для 429.
     attempts = 0
     delays: list[float] = []
 
@@ -102,13 +144,10 @@ def test_core_client_retries_429_with_http_date_retry_after() -> None:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            retry_after = format_datetime(
-                datetime.now(UTC) + timedelta(days=1), usegmt=True
-            )
             return httpx.Response(
-                429,
-                headers={"Retry-After": retry_after},
-                json={"error": "rate_limited", "message": "too many requests"},
+                503,
+                headers={"Retry-After": "2"},
+                json={"error": "unavailable", "message": "try later"},
             )
         return httpx.Response(200, json=[])
 
@@ -133,7 +172,53 @@ def test_core_client_retries_429_with_http_date_retry_after() -> None:
 
     assert asyncio.run(run()) == []
     assert attempts == 2
-    assert delays == [3.0]  # сутки паузы — не дольше таймаута вызова
+    assert delays == [2.0]
+
+
+def test_core_client_retries_429_with_http_date_retry_after() -> None:
+    # HTTP-дата разбирается тем же app.retry, что и Retry-After доставки;
+    # пауза по дате в пределах бюджета вызова.
+    attempts = 0
+    delays: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            retry_after = format_datetime(
+                datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=4),
+                usegmt=True,
+            )
+            return httpx.Response(
+                429,
+                headers={"Retry-After": retry_after},
+                json={"error": "rate_limited", "message": "too many requests"},
+            )
+        return httpx.Response(200, json=[])
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    client = CoreApiClient(
+        base_url="http://core-api.test",
+        timeout_sec=5.0,
+        rate_limiter=AsyncTokenBucketRateLimiter(rate_per_sec=100.0, capacity=10),
+        max_retries=2,
+        retry_backoff_sec=0.1,
+        sleeper=fake_sleep,
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def run() -> list[dict]:
+        try:
+            return await client.list_countries()
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(run()) == []
+    assert attempts == 2
+    # HTTP-дата хранит целые секунды: пауза 3–4 с, в пределах бюджета 5 с.
+    assert delays == [pytest.approx(3.5, abs=0.55)]
 
 
 def test_core_client_does_not_retry_422_validation_error() -> None:
