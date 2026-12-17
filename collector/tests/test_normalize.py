@@ -152,6 +152,26 @@ def test_area_optional_and_quantized():
         normalize(raw(area_m2=0), None)
 
 
+def test_area_rounded_to_zero_rejected():
+    # 0.001 после округления становится 0.00 — Core API требует >0.
+    with pytest.raises(NormalizeError, match="округление"):
+        normalize(raw(area_m2="0.001"), None)
+
+
+def test_price_rounded_to_zero_rejected():
+    with pytest.raises(NormalizeError, match="округление"):
+        normalize(raw(price="0.001"), None)
+
+
+def test_oversized_area_and_price_rejected_before_rounding():
+    # 1e40 раньше падал InvalidOperation на quantize (не NormalizeError)
+    # и в связке с очередью доставки блокировал все последующие записи.
+    with pytest.raises(NormalizeError, match="слишком большое"):
+        normalize(raw(area_m2="1e40"), None)
+    with pytest.raises(NormalizeError, match="слишком большое"):
+        normalize(raw(price="1e40"), None)
+
+
 def test_floor_as_string():
     assert normalize(raw(floor="7"), None).floor == 7
     with pytest.raises(NormalizeError, match="floor"):
