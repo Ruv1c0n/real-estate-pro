@@ -146,9 +146,15 @@ def _parse_area(raw: object) -> Decimal | None:
     area = _to_decimal(raw, "area_m2")
     if area <= 0:
         raise NormalizeError(f"area_m2: должно быть >0 ({area})")
-    area = area.quantize(_CENT, rounding=ROUND_HALF_UP)
     if area > _AREA_MAX:
         raise NormalizeError(f"area_m2: слишком большое ({area})")
+    try:
+        area = area.quantize(_CENT, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        raise NormalizeError(f"area_m2: не удаётся округлить ({area})") from None
+    if area <= 0:
+        # 0.001 → 0.00: Core API отклонит неположительную площадь (ТЗ 3.1).
+        raise NormalizeError(f"area_m2: округление дало {area}")
     return area
 
 
@@ -239,9 +245,15 @@ def normalize(raw: RawListing, dicts: DictsSnapshot | None) -> ListingPayload:
     price = _to_decimal(raw.price, "price")
     if price <= 0:
         raise NormalizeError(f"price: должно быть >0 ({price})")
-    price = price.quantize(_CENT, rounding=ROUND_HALF_UP)
     if price > _PRICE_MAX:
         raise NormalizeError(f"price: слишком большое ({price})")
+    try:
+        price = price.quantize(_CENT, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        raise NormalizeError(f"price: не удаётся округлить ({price})") from None
+    if price <= 0:
+        # 0.001 → 0.00: Core API отклонит неположительную цену.
+        raise NormalizeError(f"price: округление дало {price}")
     # Core API читает JSON-число как float: цена должна пережить это без
     # искажений, иначе его пересчёт price_usd разойдётся с нашим (ТЗ 3.2).
     if Decimal(repr(float(price))) != price:
