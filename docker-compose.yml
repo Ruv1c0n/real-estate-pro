@@ -189,10 +189,15 @@ services:
     # справочники (dicts) отражаются в ответе, но готовность не валят —
     # нормализация деградирует, а не останавливается. В образе
     # python-slim нет wget/curl — проверяем средствами python (как core-api).
+    # Запрос ждёт COLLECTOR_HEALTH_TIMEOUT_SEC: эндпоинт сам отвечает в этот
+    # срок (200 или 503), поэтому раньше — только вместе с 503, и это честный
+    # отказ. Проба на 0.5 с дольше: compose-интерполяция без арифметики, запас
+    # литералом; дробное значение настройки («2.5») даст невалидную длительность
+    # и упадёт на старте compose.
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:8001/health/ready', timeout=2)\""]
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request as u; t = float(os.environ.get('COLLECTOR_HEALTH_TIMEOUT_SEC', '2')); u.urlopen('http://127.0.0.1:8001/health/ready', timeout=t)\""]
       interval: 10s
-      timeout: 5s
+      timeout: "${COLLECTOR_HEALTH_TIMEOUT_SEC:-2}.5s"
       retries: 10
       start_period: 10s
 

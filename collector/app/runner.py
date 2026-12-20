@@ -16,15 +16,17 @@ stream-режим и подмена источника (ФТ-1.2, 1.4, 1.5, 1.6,
 
 Недоставленное в stream-режиме (повторы исчерпаны) остаётся в очереди до
 следующих итераций: отметка чтения источника уже сдвинута, и повторно он
-эту запись не отдаст. Очередь живёт в памяти до доставки или перезапуска
-сервиса.
+эту запись не отдаст. Если Core API в отказе передал Retry-After, очередь
+не трогается до его истечения: повтор раньше срока стал бы отправкой,
+которую Core API просил не делать. Очередь живёт в памяти до доставки или
+перезапуска сервиса.
 """
 
 import asyncio
 import logging
 import random
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import httpx
@@ -131,6 +133,9 @@ class CollectRunner:
         self._down: set[int] = set()  # источники, по которым уже сказали «недоступен»
         self.stream_stats = StreamStats()
         self._pending: list[RawListing] = []  # недоставленное stream, старые вперёд
+        # Окно из Retry-After Core API: до этого момента stream-доставку не
+        # начинаем (None — окна нет).
+        self._retry_after_at: datetime | None = None
         self._mock_server, self._external = None, None
         self._external_unconfigured = False  # внешний API ожидался, но не задан
         self._configure_sources()
@@ -271,7 +276,7 @@ class CollectRunner:
                 "проходят только записи в USD"
             )
         for index, raw in enumerate(raws):
-            outcome, reason = await self._deliver(raw, snapshot)
+            outcome, reason, _retry_after = await self._deliver(raw, snapshot)
             self._count(run, raw, outcome, reason)
             if run.status == "failed":  # Core API недоступен — остаток не шлём
                 run.not_processed = len(raws) - index - 1
@@ -345,24 +350,25 @@ class CollectRunner:
 
     async def _deliver(
         self, raw: RawListing, snapshot: DictsSnapshot | None
-    ) -> tuple[Outcome, str | None]:
+    ) -> tuple[Outcome, str | None, float | None]:
+        """Доставляет запись; Retry-After — из отказа Core API, если был."""
         try:
             payload = normalize(raw, snapshot)
         except NormalizeError as exc:
             logger.info("Пропуск %s: %s", raw.external_id, exc)
-            return "skipped_invalid", str(exc)
+            return "skipped_invalid", str(exc), None
         if await self._dedup.processed(payload.source, payload.external_id):
             logger.debug(
                 "Дедуп: %s/%s уже обработано", payload.source, payload.external_id
             )
-            return "skipped_dedup", None
-        result, message = await self._publisher.send(payload.to_dict())
+            return "skipped_dedup", None, None
+        result, message, retry_after = await self._publisher.send(payload.to_dict())
         if result in (DeliveryResult.CREATED, DeliveryResult.DUPLICATE):
             # Хэш помечается обработанным только после 200/201 (ФТ-1.5).
             await self._dedup.mark_processed(payload.source, payload.external_id)
             if result is DeliveryResult.CREATED:
-                return "created", None
-            return "duplicate", None
+                return "created", None, None
+            return "duplicate", None, None
         if result is DeliveryResult.VALIDATION_ERROR:
             # Прочий 4xx повтором не исправится: причина — в логе и реестре.
             logger.warning(
@@ -371,11 +377,11 @@ class CollectRunner:
                 payload.external_id,
                 message,
             )
-            return "rejected", message
+            return "rejected", message, None
         logger.warning(
             "Не доставлено %s/%s: %s", payload.source, payload.external_id, message
         )
-        return "failed", message
+        return "failed", message, retry_after
 
     # --- Расписание (ФТ-1.4) -----------------------------------------------
 
@@ -429,6 +435,8 @@ class CollectRunner:
         Недоставленное прошлых итераций идёт первым и повторяется на каждом
         тике, пока не будет доставлено или отклонено: отметка чтения
         источника уже сдвинута, повторно он эту запись не отдаст.
+        Отказ с Retry-After откладывает доставку очереди до его истечения:
+        окно может быть длиннее интервала тиков.
         """
         if self._cycle_lock.locked():
             logger.debug("Stream-итерация пропущена: идёт пакетный цикл")
@@ -436,6 +444,16 @@ class CollectRunner:
         async with self._cycle_lock:
             raws, source = await self._fetch_stream()
             self.stream_stats.last_source = source.code
+            now = datetime.now(UTC)
+            if self._retry_after_at is not None and now < self._retry_after_at:
+                # Core API просил подождать (Retry-After): до истечения окна
+                # доставку не начинаем, и новое у источника встаёт в очередь.
+                logger.debug(
+                    "Stream-доставка отложена: Retry-After Core API до %s",
+                    self._retry_after_at.isoformat(timespec="seconds"),
+                )
+                self._pending = [*self._pending, *raws]
+                return raws
             snapshot = await self._dicts.refresh()
             queue = [*self._pending, *raws]
             for index, raw in enumerate(queue):
@@ -443,9 +461,19 @@ class CollectRunner:
                 # исходе (отказ Core API, неожиданная ошибка, отмена) она и
                 # остаток остаются недоставленными.
                 self._pending = queue[index:]
-                outcome, reason = await self._deliver(raw, snapshot)
+                outcome, reason, retry_after = await self._deliver(raw, snapshot)
                 self._count_stream(raw, outcome, reason)
                 if outcome == "failed":
+                    if retry_after is not None:
+                        self._retry_after_at = datetime.now(UTC) + timedelta(
+                            seconds=retry_after
+                        )
+                        logger.info(
+                            "Core API просил подождать %g с (Retry-After) — "
+                            "stream-доставка возобновится не раньше %s",
+                            retry_after,
+                            self._retry_after_at.isoformat(timespec="seconds"),
+                        )
                     break  # Core API недоступен — остаток ждёт следующего тика
                 self._pending = queue[index + 1 :]
             return raws

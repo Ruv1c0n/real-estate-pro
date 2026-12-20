@@ -3,7 +3,7 @@
 
 import asyncio
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -28,14 +28,16 @@ from conftest import (
     write_dump,
 )
 
-CREATED = (DeliveryResult.CREATED, None)
+CREATED = (DeliveryResult.CREATED, None, None)
 
 
 class StubPublisher:
     """Publisher-стаб: заготовленные результаты по очереди; записи с
     external_id из rejected получают 422 от Core API."""
 
-    def __init__(self, *results: tuple[DeliveryResult, str | None]) -> None:
+    def __init__(
+        self, *results: tuple[DeliveryResult, str | None, float | None]
+    ) -> None:
         self.queue = list(results)
         self.sent: list[dict] = []
         self.rejected: set[str] = set()
@@ -43,7 +45,11 @@ class StubPublisher:
     async def send(self, payload: dict):
         self.sent.append(payload)
         if payload["external_id"] in self.rejected:
-            return DeliveryResult.VALIDATION_ERROR, "HTTP 422: validation_error: bad"
+            return (
+                DeliveryResult.VALIDATION_ERROR,
+                "HTTP 422: validation_error: bad",
+                None,
+            )
         if len(self.queue) > 1:
             return self.queue.pop(0)
         return self.queue[0]
@@ -287,7 +293,9 @@ async def test_fallback_chain_reaches_builtin_dump(make_settings, make_runner):
 
 @pytest.mark.anyio
 async def test_exhausted_delivery_not_marked(make_settings, make_runner):
-    publisher = StubPublisher((DeliveryResult.EXHAUSTED, "HTTP 500 после 6 попыток"))
+    publisher = StubPublisher(
+        (DeliveryResult.EXHAUSTED, "HTTP 500 после 6 попыток", None)
+    )
     redis = FakeRedis()
     runner, core = make_runner(
         make_settings(), publisher, redis=redis, dump_records=[make_raw("seed-1")]
@@ -302,7 +310,9 @@ async def test_exhausted_delivery_not_marked(make_settings, make_runner):
 
 @pytest.mark.anyio
 async def test_cycle_stops_when_core_api_stays_down(make_settings, make_runner):
-    publisher = StubPublisher((DeliveryResult.EXHAUSTED, "сеть: connection refused"))
+    publisher = StubPublisher(
+        (DeliveryResult.EXHAUSTED, "сеть: connection refused", None)
+    )
     runner, core = make_runner(
         make_settings(),
         publisher,
@@ -501,7 +511,7 @@ async def test_stream_undelivered_record_is_retried_next_tick(
     # Core API отказал в одной итерации и восстановился к следующей. Отметка
     # чтения источника уже сдвинута — повторно он эту запись не отдаст.
     publisher = StubPublisher(
-        (DeliveryResult.EXHAUSTED, "HTTP 500 после 6 попыток"), CREATED
+        (DeliveryResult.EXHAUSTED, "HTTP 500 после 6 попыток", None), CREATED
     )
     server = FakeSource()
     runner, core = make_runner(
@@ -524,11 +534,89 @@ async def test_stream_undelivered_record_is_retried_next_tick(
 
 
 @pytest.mark.anyio
+async def test_stream_tick_waits_retry_after_before_retrying(
+    make_settings, make_runner
+):
+    # Core API отказал с Retry-After: 120 — окно длиннее интервала тиков, и
+    # повтор на следующем тике был бы отправкой, которую Core API просил
+    # не делать. Доставка очереди ждёт истечения окна.
+    publisher = StubPublisher(
+        (
+            DeliveryResult.EXHAUSTED,
+            "HTTP 503: Retry-After 120 с превышает потолок ожидания 30 с",
+            120.0,
+        ),
+        CREATED,
+    )
+    server = FakeSource()
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+    await runner.stream_tick()  # первый вызов — только отметка чтения
+    server.publish(source_item("gen-000001", NOW + timedelta(minutes=1)))
+
+    await runner.stream_tick()  # повторы исчерпаны, Core API просил ждать
+    window = runner._retry_after_at
+    assert window is not None
+    assert (window - datetime.now(UTC)).total_seconds() > 100  # окно ~120 с
+
+    assert await runner.stream_tick() == []  # окно не истекло — доставки нет
+    assert len(publisher.sent) == 1  # раньше разрешения Core API запись не шлётся
+
+    runner._retry_after_at = datetime.now(UTC) - timedelta(seconds=1)  # окно истекло
+    assert await runner.stream_tick() == []  # источник повторно запись не отдаёт
+    await core.aclose()
+
+    sent = [payload["external_id"] for payload in publisher.sent]
+    assert sent == ["gen-000001", "gen-000001"]  # та же запись доставлена позже
+    assert runner.stream_stats.sent == 1 and runner.stream_stats.failed == 1
+
+
+@pytest.mark.anyio
+async def test_stream_tick_in_retry_after_window_queues_new_records(
+    make_settings, make_runner
+):
+    # Пока окно Retry-After не истекло, новое у источника тоже ждёт в
+    # очереди: доставки не было ни разу, после окна — старые вперёд.
+    publisher = StubPublisher(
+        (DeliveryResult.EXHAUSTED, "HTTP 429 после 6 попыток", 60.0),
+        CREATED,
+    )
+    server = FakeSource()
+    runner, core = make_runner(
+        make_settings(MOCK_SOURCE_URL=MOCK_SOURCE),
+        publisher,
+        source_handler=server.handler,
+    )
+    await runner.stream_tick()
+    server.publish(source_item("gen-000001", NOW + timedelta(minutes=1)))
+    await runner.stream_tick()  # отказ с Retry-After: 60
+    server.publish(source_item("gen-000002", NOW + timedelta(minutes=2)))
+
+    await runner.stream_tick()  # окно ещё открыто — только пополнение очереди
+    assert [raw.external_id for raw in runner._pending] == [
+        "gen-000001",
+        "gen-000002",
+    ]
+    assert len(publisher.sent) == 1
+
+    runner._retry_after_at = datetime.now(UTC) - timedelta(seconds=1)
+    await runner.stream_tick()  # окно истекло — очередь целиком
+    await core.aclose()
+
+    sent = [payload["external_id"] for payload in publisher.sent]
+    assert sent == ["gen-000001", "gen-000001", "gen-000002"]  # старые вперёд
+    assert runner.stream_stats.sent == 2 and runner.stream_stats.failed == 1
+
+
+@pytest.mark.anyio
 async def test_stream_tick_keeps_rest_pending_until_core_api_recovers(
     make_settings, make_runner
 ):
     publisher = StubPublisher(
-        (DeliveryResult.EXHAUSTED, "сеть: connection refused"), CREATED
+        (DeliveryResult.EXHAUSTED, "сеть: connection refused", None), CREATED
     )
     server = FakeSource()
     runner, core = make_runner(
