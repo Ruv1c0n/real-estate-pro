@@ -34,6 +34,14 @@ permission denied / must be owner. Пары NOTIFIER_DB_USER/NOTIFIER_DB_PASSWOR
    Дефолтный режим «общая роль app» не затронут.
 5. core не трогается: роль core_api остаётся DML-only, миграции core всегда
    под общей ролью.
+6. Харденинг (issue #144 п.5): SET LOCAL lock_timeout='3s' вокруг ALTER
+   OWNER (ACCESS EXCLUSIVE без лимита при живом сервисе молча собирает
+   очередь) и лог роли запуска + счётчика объектов к переносу — без него
+   успех неотличим от «переносить было нечего». Опциональный EXCEPTION
+   duplicate_object в DO-блоке 0001 из #144 не делался: тихий пропуск
+   атомарного сбоя при гонке параллельных alembic — не та семантика
+   ошибки, которую хочется для схемы. В офлайн-режиме (--sql, экспорт
+   DDL без подключения) лог пропускается: без базы счётчик не узнать.
 
 Идемпотентность: GRANT и ALTER OWNER ... OWNER TO (тот же владелец)
 повторно безопасны; перенос фильтруется по текущему владельцу.
@@ -51,9 +59,12 @@ Revises: 0003
 Create Date: 2026-11-27
 """
 
+import logging
+import textwrap
 from collections.abc import Sequence
 
-from alembic import op
+from alembic import context, op
+from sqlalchemy import text
 
 # revision identifiers, used by Alembic.
 revision: str = "0004"
@@ -61,18 +72,40 @@ down_revision: str | None = "0003"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+# Лог через стандартный канал alembic (issue #144 п.5)
+logger = logging.getLogger("alembic.runtime.migration")
+
+# Фильтр объектов схемы notifier к переносу — один источник правды для
+# DO-блока переноса и лог-счётчика (_log_transfer). В схеме используются
+# только обычные таблицы (relkind 'r') и identity-последовательности ('S')
+# — иные типы объектов при появлении потребуют расширения DO-блока.
+# Последовательности, привязанные к колонкам (serial/identity, pg_depend
+# deptype 'a'/'i'), в цикле последовательностей не участвуют: их владельца
+# меняет сам ALTER TABLE, а прямой ALTER SEQUENCE ... OWNER для них
+# запрещён сервером.
+_TRANSFER_FILTER = """FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'notifier'
+  AND c.relkind IN ('r', 'S')
+  AND c.relowner <> '{target}'::regrole
+  AND NOT (
+      c.relkind = 'S' AND EXISTS (
+          SELECT 1 FROM pg_depend d
+          WHERE d.objid = c.oid
+            AND d.classid = 'pg_class'::regclass
+            AND d.refclassid = 'pg_class'::regclass
+            AND d.deptype IN ('a', 'i'))
+  )"""
+
+_PENDING_COUNT = "SELECT count(*) AS pending\n" + _TRANSFER_FILTER
+
 # Перенос владения объектами схемы notifier указанному целевому владельцу.
 # Компенсация прежнему владельцу выдаётся ПОСЛЕ ALTER OWNER (см. п.4
 # докстринга): ACL-записи с grantee = прежний владелец смену владельца
 # не переживают. В downgrade компенсация выключена — прежний владелец
 # (notifier) удаляется downgrade 0002 вместе со своими грантами.
-# В схеме notifier используются только обычные таблицы (relkind 'r') и
-# identity-последовательности ('S') — иные типы объектов при появлении
-# потребуют расширения DO-блока. Последовательности, привязанные к колонкам
-# (serial/identity, pg_depend deptype 'a'/'i'), в цикле последовательностей
-# не участвуют: их владельца меняет сам ALTER TABLE, а прямой
-# ALTER SEQUENCE ... OWNER для них запрещён сервером.
-_TRANSFER_OWNERSHIP = """
+_TRANSFER_OWNERSHIP = (
+    """
 DO $$
 DECLARE
     obj RECORD;
@@ -82,19 +115,9 @@ BEGIN
         SELECT c.oid::regclass AS rel,
                c.relkind AS relkind,
                c.relowner::regrole::text AS old_owner
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'notifier'
-          AND c.relkind IN ('r', 'S')
-          AND c.relowner <> '{target}'::regrole
-          AND NOT (
-              c.relkind = 'S' AND EXISTS (
-                  SELECT 1 FROM pg_depend d
-                  WHERE d.objid = c.oid
-                    AND d.classid = 'pg_class'::regclass
-                    AND d.refclassid = 'pg_class'::regclass
-                    AND d.deptype IN ('a', 'i'))
-          )
+"""
+    + textwrap.indent(_TRANSFER_FILTER, " " * 8)
+    + """
         ORDER BY c.relkind, c.relname
     LOOP
         IF obj.relkind = 'S' THEN
@@ -116,9 +139,36 @@ BEGIN
 END
 $$;
 """
+)
+
+
+def _log_transfer(bind, target: str) -> None:
+    """Лог роли запуска и числа объектов к переносу (issue #144 п.5):
+    без счётчика успех неотличим от «переносить было нечего».
+
+    В офлайн-режиме (--sql) запросы не выполняются: execute() без
+    подключения возвращает None, экспорт DDL падал на .scalar().
+    """
+    if context.is_offline_mode():
+        return
+    role = bind.execute(text("SELECT current_user")).scalar()
+    pending = bind.execute(text(_PENDING_COUNT.format(target=target))).scalar()
+    logger.info(
+        "0004: роль запуска %s, объектов схемы notifier к переносу на %s: %s",
+        role,
+        target,
+        pending,
+    )
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    # Харденинг (issue #144 п.5): ALTER OWNER берёт ACCESS EXCLUSIVE на
+    # таблицах notifier — без лимита при живом сервисе операция молча
+    # собирает очередь из чужих запросов. SET LOCAL живёт до конца
+    # транзакции миграции и не протекает в сессию.
+    op.execute("SET LOCAL lock_timeout = '3s'")
+    _log_transfer(bind, "notifier")
     # П.1: DDL своей схемы (CREATE на уровне БД и владение схемой не выдаются)
     op.execute("GRANT CREATE ON SCHEMA notifier TO notifier")
 
@@ -147,6 +197,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    op.execute("SET LOCAL lock_timeout = '3s'")
+    _log_transfer(bind, "app")
     # Сначала владение — DROP ROLE notifier в downgrade 0002 иначе упадёт.
     # Без компенсации прежнему владельцу (notifier): роль удаляет downgrade
     # 0002, а её DML-гранты отзывает REVOKE в downgrade 0002
