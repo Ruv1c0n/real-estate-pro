@@ -343,6 +343,33 @@ async def test_fetch_new_same_moment_record_on_next_page_is_not_lost():
 
 
 @pytest.mark.anyio
+async def test_fetch_new_failed_page_does_not_mark_record_processed():
+    source = FakeSource(source_items(5))
+    fail_page_2 = {"on": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if fail_page_2["on"] and int(request.url.params["page"]) == 2:
+            return httpx.Response(503, json={"error": "chaos", "message": "fail"})
+        return source.handler(request)
+
+    adapter, client = make_adapter(handler, page_size=2)
+    await adapter.fetch_new()  # отметка — NOW; её момент у «1»
+
+    # Новая запись момента отметки найдена на первой странице, но обход
+    # падает на следующей: состояние адаптера не должно меняться, иначе
+    # повторный вызов посчитает «9» обработанной и потеряет её.
+    source.items.insert(1, source_item("9", NOW))
+    fail_page_2["on"] = True
+    with pytest.raises(AdapterError):
+        await adapter.fetch_new()
+
+    fail_page_2["on"] = False  # источник восстановился
+    assert [raw.external_id for raw in await adapter.fetch_new()] == ["9"]
+    assert await adapter.fetch_new() == []  # повторно та же запись не отдаётся
+    await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_fetch_new_first_call_reads_whole_watermark_moment():
     # Записи момента отметки уходят на вторую страницу.
     source = FakeSource(
