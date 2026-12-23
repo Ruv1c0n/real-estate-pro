@@ -125,10 +125,15 @@ class AvitoApiAdapter(ListingAdapter):
         момент с границей, могут продолжаться на следующей странице, поэтому
         равенство обход не останавливает. Так отметка знает все записи
         своего момента, а новая запись с тем же временем не теряется.
+
+        Состояние адаптера меняется только после успешного обхода: найденные
+        записи копятся во временных наборах, поэтому отказ очередной страницы
+        не помечает их обработанными — повторный вызов найдёт их снова.
         """
         fresh: list[tuple[datetime, RawListing]] = []
         top: datetime | None = None
         at_top: set[str] = set()
+        new_at_watermark: set[str] = set()
         boundary = self._watermark
         for page in range(1, self._max_pages + 1):
             items, _total = await self._get_page(page)
@@ -147,10 +152,11 @@ class AvitoApiAdapter(ListingAdapter):
                 elif (
                     moment == self._watermark
                     and raw.external_id not in self._at_watermark
+                    and raw.external_id not in new_at_watermark
                 ):
                     # Опубликовано в ту же секунду, что и отметка, но позже неё.
                     fresh.append((moment, raw))
-                    self._at_watermark.add(raw.external_id)
+                    new_at_watermark.add(raw.external_id)
             if len(items) < self._page_size:
                 break  # последняя страница источника
             if boundary is None:
@@ -160,9 +166,13 @@ class AvitoApiAdapter(ListingAdapter):
                 break
         if top is not None and (self._watermark is None or top > self._watermark):
             # Отметка идёт только вперёд: после сброса источника его «старый»
-            # набор не считается новым.
+            # набор не считается новым. Найденные записи прежнего момента
+            # не переносятся — теперь они строго старше отметки и в будущие
+            # обходы не попадут.
             self._watermark, self._at_watermark = top, at_top
         elif top == self._watermark:
+            # at_top покрывает весь момент отметки, включая записи из
+            # new_at_watermark, — отдельного слияния не нужно.
             self._at_watermark |= at_top
         fresh.reverse()  # источник отдаёт свежие первыми — старые вперёд
         return [raw for _moment, raw in fresh]
