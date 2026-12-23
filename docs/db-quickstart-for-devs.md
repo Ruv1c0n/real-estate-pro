@@ -116,9 +116,24 @@ WHERE content_hash = :content_hash;
 скрипт выдачи — [scripts/ops/db-roles-setup.sh](../scripts/ops/db-roles-setup.sh)).
 Миграция 0004 добавила роли `notifier` DDL её схемы (CREATE) и владение её
 таблицами: встроенный раннер SQL-миграций notifier работает под сервисной
-ролью, пары `NOTIFIER_DB_USER/NOTIFIER_DB_PASSWORD` включать можно. Пока
-переключение не выполнено, сервисы ходят под `app`; дефолтный режим 0004 не
-затронут — `app` сохраняет DML на таблицы notifier. Права сервисов:
+ролью. Пары `NOTIFIER_DB_USER/NOTIFIER_DB_PASSWORD` включать можно только
+после того, как 0004 реально перенесла владение: 0004 переносит владение
+лишь у объектов, существовавших в схеме на момент её применения. На стенде,
+поднятом с чистого volume в дефолтном режиме, 0004 применяется на пустую
+схему (в логе `core-migrations`: «0004: … объектов схемы notifier к переносу
+на notifier: 0»), таблицы создаёт раннер под `app` — в этом случае сначала
+при остановленном notifier выполните:
+
+```bash
+docker compose stop notifier
+docker compose run --rm core-migrations python -m alembic downgrade 0003
+docker compose run --rm core-migrations python -m alembic upgrade head
+# в логе второго шага: «к переносу на notifier: N > 0»
+```
+
+После этого включайте пары в `.env` (`both-or-neither`) и `docker compose up -d`.
+Пока переключение не выполнено, сервисы ходят под `app`; дефолтный режим 0004
+не затронут — `app` сохраняет DML на таблицы notifier. Права сервисов:
 
 ```sql
 SELECT has_table_privilege('core_api', 'core.listings', 'SELECT');   -- true
@@ -126,6 +141,22 @@ SELECT has_schema_privilege('notifier', 'core', 'USAGE');            -- false
 SELECT has_schema_privilege('notifier', 'notifier', 'CREATE');       -- true (0004)
 SELECT has_database_privilege('notifier', current_database(), 'CREATE'); -- false
 ```
+
+Оговорки 0004 (ТЗ 6.5, issue #144):
+
+- Alembic выполняется только под bootstrap-ролью `app` (в compose/CI это
+  superuser из `POSTGRES_USER`): миграция 0004 делает `ALTER OWNER` и
+  `ALTER DEFAULT PRIVILEGES FOR ROLE app/notifier` — под сервисной ролью
+  или ролью без соответствующих прав миграция не применяется.
+- Если `app` — не superuser (внешняя БД): после 0004 `app` больше не
+  владелец таблиц notifier, ALTER по ним выполняет владелец (notifier).
+  DML у `app` сохраняется — компенсационные GRANT выдаются при переносе
+  (после `ALTER OWNER`: записи ACL прежнего владельца смену владельца
+  не переживают).
+- Residual-риск: роль `notifier` не изолирована от роли запуска сервисов.
+  CREATE на свою схему + plpgsql у PUBLIC → INVOKER-функция/триггер
+  исполняется с правами вызывающего; изоляцию от SQL уровня владельца
+  схемы ТЗ 6.5 не требует, для учебного стенда принято сознательно.
 
 ## Частые грабли
 
