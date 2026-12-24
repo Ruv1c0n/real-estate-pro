@@ -1,0 +1,51 @@
+{
+  "items": [
+    {
+      "id": "3456789012",
+      "deal_type": "sale",
+      "title": "3-к квартира, 70.5 м², 4/9 эт.",
+      "price": 95000,
+      "currency": "USD",
+      "country": "BY",
+      "city": "Minsk",
+      "address": "Минск, ул. Мира, 5",
+      "rooms": 3,
+      "area": 70.5,
+      "floor": 4,
+      "description": "<b>Светлая квартира</b> после ремонта",
+      "images": ["https://www.avito.ru/image/3456789012_1.jpg"],
+      "published_at": "2026-11-18T12:00:00+03:00",
+      "url": "https://www.avito.ru/minsk/kvartiry/3456789012",
+      "seller": {"name": "Иван", "rating": 4.9}
+    },
+    {
+      "deal_type": "rent",
+      "title": "Запись без id",
+      "price": 100,
+      "currency": "USD",
+      "country": "BY",
+      "city": "Minsk",
+      "rooms": 1,
+      "area": 30.0,
+      "published_at": "2026-11-18T11:00:00+03:00",
+      "url": "https://www.avito.ru/minsk/kvartiry/1"
+    },
+    {
+      "id": "3456789011",
+      "deal_type": "rent",
+      "title": "Комнаты объектом вместо числа",
+      "price": 100,
+      "currency": "USD",
+      "country": "BY",
+      "city": "Minsk",
+      "rooms": {"n": 2},
+      "area": 30.0,
+      "published_at": "2026-11-18T10:00:00+03:00",
+      "url": "https://www.avito.ru/minsk/kvartiry/3456789011"
+    },
+    "не объект, а строка"
+  ],
+  "total": 4,
+  "page": 1,
+  "size": 3
+}
