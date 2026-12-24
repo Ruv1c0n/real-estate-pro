@@ -39,11 +39,11 @@ async def test_retries_on_500_then_created():
 
     delays: list[float] = []
     publisher, client = make_publisher(handler, delays)
-    result, message = await publisher.send({"external_id": "x"})
+    result, message, retry_after = await publisher.send({"external_id": "x"})
     await client.aclose()
 
     assert result is DeliveryResult.CREATED
-    assert message is None
+    assert message is None and retry_after is None
     assert len(calls) == 3
     assert delays == [1.0, 2.0]  # экспоненциальная задержка 1–30 с
 
@@ -57,7 +57,7 @@ async def test_422_not_retried():
         )
 
     publisher, client = make_publisher(handler)
-    result, message = await publisher.send({})
+    result, message, _ = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.VALIDATION_ERROR
@@ -81,7 +81,7 @@ async def test_4xx_body_other_than_object_gives_status_only(response):
         return response
 
     publisher, client = make_publisher(handler)
-    result, message = await publisher.send({})
+    result, message, _ = await publisher.send({})
     await client.aclose()
 
     assert (result, message) == (DeliveryResult.VALIDATION_ERROR, "HTTP 422")
@@ -99,8 +99,8 @@ async def test_error_message_takes_only_present_fields():
         return httpx.Response(400, json={"message": "некорректный запрос"})
 
     publisher, client = make_publisher(handler)
-    _result, only_error = await publisher.send({})
-    _result, only_message = await publisher.send({})
+    _result, only_error, _ = await publisher.send({})
+    _result, only_message, _ = await publisher.send({})
     await client.aclose()
 
     assert only_error == "HTTP 400: bad_request"
@@ -119,8 +119,8 @@ async def test_rejected_record_does_not_stop_import():
         return httpx.Response(201, json={"id": 1, "created": True})
 
     publisher, client = make_publisher(handler)
-    first, reason = await publisher.send({"external_id": "bad"})
-    second, _ = await publisher.send({"external_id": "good"})
+    first, reason, _ = await publisher.send({"external_id": "bad"})
+    second, _, _ = await publisher.send({"external_id": "good"})
     await client.aclose()
 
     assert (first, reason) == (DeliveryResult.VALIDATION_ERROR, "HTTP 422")
@@ -133,7 +133,7 @@ async def test_duplicate_200():
         return httpx.Response(200, json={"id": 5, "created": False})
 
     publisher, client = make_publisher(handler)
-    result, _ = await publisher.send({})
+    result, _, _ = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.DUPLICATE
@@ -148,11 +148,12 @@ async def test_retry_after_honored():
 
     delays: list[float] = []
     publisher, client = make_publisher(handler, delays, max_retries=1)
-    result, _ = await publisher.send({})
+    result, _, retry_after = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.EXHAUSTED
     assert delays == [7.0]  # Retry-After учтён вместо базовой задержки 1 с
+    assert retry_after == 7.0  # последний Retry-After отдан вызывающему
 
 
 @pytest.mark.anyio
@@ -166,11 +167,12 @@ async def test_retry_after_http_date_honored():
 
     delays: list[float] = []
     publisher, client = make_publisher(handler, delays, max_retries=1)
-    result, _ = await publisher.send({})
+    result, _, retry_after = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.EXHAUSTED
     assert len(delays) == 1 and 19 < delays[0] <= 20  # пауза — до указанной даты
+    assert 19 < retry_after <= 20  # та же пауза — и вызывающему
 
 
 @pytest.mark.anyio
@@ -193,13 +195,17 @@ async def test_retry_after_over_cap_finishes_with_original_error(retry_after):
 
     delays: list[float] = []
     publisher, client = make_publisher(handler, delays)
-    result, message = await publisher.send({})
+    result, message, retry_after = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.EXHAUSTED
     assert calls == 1 and delays == []  # пауза не сокращена до потолка и не выдержана
     assert message.startswith("HTTP 429: Retry-After 1")
     assert message.endswith("с превышает потолок ожидания 30 с")
+    # Пауза не потеряна: вызывающий ждёт её сам (Retry-After 2 минут).
+    # HTTP-дата построена в parametrize, до запроса уходит пара секунд —
+    # допуск широкий.
+    assert retry_after == pytest.approx(120.0, abs=10.0)
 
 
 @pytest.mark.anyio
@@ -230,13 +236,14 @@ async def test_exhausted_after_all_attempts():
 
     delays: list[float] = []
     publisher, client = make_publisher(handler, delays, max_retries=5)
-    result, message = await publisher.send({})
+    result, message, retry_after = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.EXHAUSTED
     assert len(calls) == 6  # начальная + 5 повторов (ФТ-1.6)
     assert delays == [1.0, 2.0, 4.0, 8.0, 16.0]
     assert "500" in message
+    assert retry_after is None  # в ответах 500 Retry-After не было
 
 
 @pytest.mark.anyio
@@ -251,7 +258,7 @@ async def test_network_error_retried():
 
     delays: list[float] = []
     publisher, client = make_publisher(handler, delays)
-    result, _ = await publisher.send({})
+    result, _, _ = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.CREATED
@@ -267,7 +274,7 @@ async def test_network_exhaustion_names_error_without_text():
         raise httpx.ConnectTimeout("")
 
     publisher, client = make_publisher(handler, max_retries=0)
-    result, message = await publisher.send({})
+    result, message, _ = await publisher.send({})
     await client.aclose()
 
     assert result is DeliveryResult.EXHAUSTED

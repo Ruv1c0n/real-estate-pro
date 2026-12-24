@@ -22,7 +22,7 @@ My part of the project: the Go notifier (Telegram Bot API, Redis Streams), the T
 | `postgres` | PostgreSQL / 5432 | Schemas `core` and `notifier` |
 | `redis` | A single Redis 7+ instance / 6379 | Cache, preliminary deduplication, Streams |
 
-HTML scraping of listing sites is not used. An optional mock server may be added as a separate Compose profile; the three main services work without it.
+HTML scraping of listing sites is not used. The optional `mock-avito` server runs as a separate Compose profile; the three main services work without it (collector then reads its built-in dump).
 
 ## Data flow
 
@@ -81,12 +81,12 @@ TELEGRAM_BOT_TOKEN=your_token
 ADMIN_KEY=key_for_debug_event
 ```
 
-Without a token, notifier writes matches to stdout. Compose passes collector settings from `.env` to the container, `MOCK_MODE` included (`true` by default); the Python mock logic does not exist yet.
+Without a token, notifier writes matches to stdout. Compose passes collector settings from `.env` to the container, `MOCK_MODE` included (`true` by default: the source is the `mock-avito` service, or the built-in dump without it).
 
 Once the skeleton is up:
 
 - `http://localhost:8000` — core-api: `/health`, `/health/live` and `/health/ready` are served, as well as the listings API (POST/GET with filters, PostgreSQL-backed store, outbox publisher), reference data and the Redis listing cache.
-- `http://localhost:8001` — collector placeholder: an HTTP server is running; the real application is not implemented yet.
+- `http://localhost:8001` — collector: listing catalog UI, `/health` and `/health/ready`; batch collection runs at startup and then every 15 minutes (`POST /collect/run` starts it manually). Without the `mock` profile the source is the built-in dump.
 - `http://localhost:8080/health` — notifier health check: Redis and Core API reference data availability, delivery mode (telegram/log).
 - `http://localhost:8080/health/ready` — readiness check: 200 only when Redis, Core API reference data and, in db mode, PostgreSQL are available; otherwise 503 with the same JSON body.
 - `POST http://localhost:8080/debug/event` with the `X-Admin-Key` header — a demo event: the body is validated and published to the `listings.new` stream, going through the regular delivery path. If `ADMIN_KEY` is not set, the endpoint responds with 404.
@@ -121,8 +121,8 @@ With `.env` filled in, startup is a single `docker compose up --build`.
 | `NOTIFIER_STREAM_LEN_THRESHOLD` | Soft WARN threshold for `listings.new` stream length (a sign of consumer lag; default 10000); the WARN does not affect delivery and does not trim the stream |
 | `NOTIFIER_STREAM_CLEANUP_INTERVAL` | Period of the safe stream cleanup — only confirmed records behind the min-pending boundary are deleted (spec 4.3; default 5m) |
 | `COLLECTOR_*` | Collector settings (`COLLECTOR_INTERVAL_SEC`, timeouts, rate limit, retries, `COLLECTOR_LOG_LEVEL`); passed to the container from `.env`, defaults match `collector/README.md`; a junk value fails the startup |
-| `MOCK_MODE` | `true` by default; read by collector from `.env` (demo-mode flag); the mock logic itself is not implemented yet |
-| `MOCK_PUBLISH_MODE` | `batch` by default or `stream`; to be implemented |
+| `MOCK_MODE` | `true` by default: collector reads from `mock-avito` (Compose profile `mock`), or from the built-in dump when it is not running; `false` — external source by `SOURCE_API_URL`/`SOURCE_API_TOKEN` |
+| `MOCK_PUBLISH_MODE` | `batch` by default or `stream`; shared by `mock-avito` and collector: batch — scheduled collection every 15 minutes, stream — one new record every 5–30 s |
 | Admin key | Variable `ADMIN_KEY`, header `X-Admin-Key`; an empty value disables `/debug/event`. Collector has a separate `COLLECTOR_ADMIN_KEY` for its service routes |
 | API credentials | The set of variables is determined by the chosen method and its authorization |
 

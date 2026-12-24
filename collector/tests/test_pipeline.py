@@ -43,7 +43,7 @@ async def run_pipeline(records, redis: FakeRedis, core: FakeCoreApi) -> Counter:
             if await dedup.processed(payload.source, payload.external_id):
                 counts["dedup"] += 1
                 continue
-            result, _reason = await publisher.send(payload.to_dict())
+            result, _reason, _ = await publisher.send(payload.to_dict())
             if result in (DeliveryResult.CREATED, DeliveryResult.DUPLICATE):
                 # Хэш помечается только после успешного ответа (ФТ-1.5).
                 await dedup.mark_processed(payload.source, payload.external_id)
@@ -159,7 +159,7 @@ async def test_price_usd_mismatch_is_rejected_by_core():
         # В тело попала чужая price_usd: Core API сверяет её по своему курсу — 422.
         tampered = payload.to_dict()
         tampered["price_usd"] += 1
-        result, reason = await publisher.send(tampered)
+        result, reason, _ = await publisher.send(tampered)
 
     assert result is DeliveryResult.VALIDATION_ERROR
     assert "price_usd" in reason and "310" in reason
@@ -188,7 +188,7 @@ async def test_collector_and_core_agree_on_price_usd(price, currency, expected):
             ),
             snapshot,
         )
-        result, _reason = await publisher.send(payload.to_dict())
+        result, _reason, _ = await publisher.send(payload.to_dict())
 
     assert payload.price_usd == expected
     assert result is DeliveryResult.CREATED  # пересчёт Core API совпал
