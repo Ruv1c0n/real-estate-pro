@@ -3,7 +3,9 @@
 Начальная попытка и до N повторов при сетевой ошибке, 429 и 5xx —
 экспоненциальная задержка 1–30 с с учётом Retry-After (число секунд или
 HTTP-дата, app.retry). Пауза дольше 30 с не сокращается: попытка
-завершается исходной ошибкой. Остальные 4xx не повторяются (ошибка полей
+завершается исходной ошибкой, а её Retry-After возвращается вызывающему —
+повторный вызов до истечения этой паузы стал бы отправкой, которую Core
+API просил не делать. Остальные 4xx не повторяются (ошибка полей
 не исправится повтором). После исчерпания попыток запись остаётся
 непомеченной в дедупе — повторный запуск сбора обработает её снова;
 внешний ID при повторе не меняется.
@@ -44,8 +46,15 @@ class CoreApiPublisher:
         self._max_retries = max_retries
         self._sleep = sleep
 
-    async def send(self, payload: dict) -> tuple[DeliveryResult, str | None]:
-        """Отправляет объявление; возвращает (результат, причина ошибки)."""
+    async def send(
+        self, payload: dict
+    ) -> tuple[DeliveryResult, str | None, float | None]:
+        """Отправляет объявление; возвращает (результат, причина, Retry-After).
+
+        Retry-After — пауза в секундах из последнего ответа 429/5xx; None,
+        если её не было. В исчерпанных попытках она задаёт, когда вызывающему
+        можно снова обращаться к Core API.
+        """
         for attempt in range(self._max_retries + 1):
             try:
                 response = await self._client.post(
@@ -53,7 +62,7 @@ class CoreApiPublisher:
                 )
             except httpx.RequestError as exc:
                 if attempt == self._max_retries:
-                    return DeliveryResult.EXHAUSTED, f"сеть: {error_text(exc)}"
+                    return DeliveryResult.EXHAUSTED, f"сеть: {error_text(exc)}", None
                 await self._sleep(self._backoff(attempt))
                 continue
 
@@ -63,16 +72,17 @@ class CoreApiPublisher:
                     if response.status_code == 201
                     else DeliveryResult.DUPLICATE
                 )
-                return result, None
+                return result, None, None
 
             if response.status_code == 429 or response.status_code >= 500:
+                retry_after = parse_retry_after(response.headers.get("Retry-After"))
                 if attempt == self._max_retries:
                     attempts = self._max_retries + 1
                     return (
                         DeliveryResult.EXHAUSTED,
                         f"HTTP {response.status_code} после {attempts} попыток",
+                        retry_after,
                     )
-                retry_after = parse_retry_after(response.headers.get("Retry-After"))
                 if retry_after is not None and retry_after > _RETRY_CAP_SECONDS:
                     # Ждать дольше потолка повтор не может (ФТ-1.6), а сократить
                     # паузу — пойти против Core API.
@@ -80,13 +90,13 @@ class CoreApiPublisher:
                         f"HTTP {response.status_code}: Retry-After {retry_after:g} с "
                         f"превышает потолок ожидания {_RETRY_CAP_SECONDS:g} с"
                     )
-                    return DeliveryResult.EXHAUSTED, reason
+                    return DeliveryResult.EXHAUSTED, reason, retry_after
                 await self._sleep(self._delay_for(attempt, retry_after))
                 continue
 
             # Прочие 4xx: повтор бессмыслен, хэш не помечается.
-            return DeliveryResult.VALIDATION_ERROR, _error_message(response)
-        return DeliveryResult.EXHAUSTED, "попытки исчерпаны"  # недостижимо
+            return DeliveryResult.VALIDATION_ERROR, _error_message(response), None
+        return DeliveryResult.EXHAUSTED, "попытки исчерпаны", None  # недостижимо
 
     def _backoff(self, attempt: int) -> float:
         """1, 2, 4, 8… с с потолком 30 с (ФТ-1.6: задержки 1–30 с)."""

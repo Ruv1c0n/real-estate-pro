@@ -22,7 +22,7 @@
 | `postgres` | PostgreSQL / 5432 | Схемы `core` и `notifier` |
 | `redis` | Один экземпляр Redis 7+ / 6379 | Кэш, предварительная дедупликация, Streams |
 
-Парсинг HTML площадок не используется. Необязательный mock-сервер может быть добавлен отдельным Compose-профилем; три основных сервиса работают без него.
+Парсинг HTML площадок не используется. Необязательный mock-сервер `mock-avito` запускается отдельным Compose-профилем; три основных сервиса работают без него (collector в этом случае читает встроенный дамп).
 
 ## Поток данных
 
@@ -81,12 +81,12 @@ TELEGRAM_BOT_TOKEN=ваш_токен
 ADMIN_KEY=ключ_для_debug_event
 ```
 
-Без токена notifier пишет совпадения в stdout. Настройки collector передаются в контейнер из `.env`, включая `MOCK_MODE` (`true` по умолчанию); Python-логика mock пока отсутствует.
+Без токена notifier пишет совпадения в stdout. Настройки collector передаются в контейнер из `.env`, включая `MOCK_MODE` (`true` по умолчанию: источник — сервис `mock-avito`, без него встроенный дамп).
 
 После запуска каркаса:
 
 - `http://localhost:8000` — core-api: отданы `/health`, `/health/live` и `/health/ready`, а также API объявлений (POST/GET с фильтрами, pg-стор, публикация outbox), справочники и Redis-кэш списков.
-- `http://localhost:8001` — заглушка collector: HTTP-сервер запущен, полноценного приложения пока нет.
+- `http://localhost:8001` — collector: UI каталога объявлений, `/health` и `/health/ready`; пакетный сбор идёт при старте и далее раз в 15 минут (`POST /collect/run` запускает его вручную). Без профиля `mock` источник — встроенный дамп.
 - `http://localhost:8080/health` — проверка notifier: доступность Redis и справочников Core API, режим доставки (telegram/log).
 - `http://localhost:8080/health/ready` — проверка готовности: 200, только когда доступны Redis, справочники Core API и — в db-режиме — PostgreSQL; иначе 503 с тем же JSON-телом.
 - `POST http://localhost:8080/debug/event` с заголовком `X-Admin-Key` — демо-событие: тело валидируется и публикуется в стрим `listings.new`, проходя обычный путь доставки. Без заданного `ADMIN_KEY` эндпоинт отвечает 404.
@@ -121,8 +121,8 @@ docker compose down
 | `NOTIFIER_STREAM_LEN_THRESHOLD` | Мягкий порог WARN длины стрима `listings.new` (симптом отставания consumer'а; по умолчанию 10000), WARN не влияет на доставку и не обрезает стрим |
 | `NOTIFIER_STREAM_CLEANUP_INTERVAL` | Период безопасной очистки стрима — удаляются только подтверждённые записи за границей min-pending (ТЗ 4.3; по умолчанию 5m) |
 | `COLLECTOR_*` | Настройки collector (`COLLECTOR_INTERVAL_SEC`, таймауты, rate limit, ретраи, `COLLECTOR_LOG_LEVEL`); передаются в контейнер из `.env`, дефолты — как в `collector/README.md`; мусорное значение — фатальная ошибка старта |
-| `MOCK_MODE` | `true` по умолчанию; читается collector из `.env` (флаг демо-режима); сама mock-логика пока не реализована |
-| `MOCK_PUBLISH_MODE` | `batch` по умолчанию или `stream`; предстоит реализовать |
+| `MOCK_MODE` | `true` по умолчанию: collector читает `mock-avito` (Compose-профиль `mock`), без него — встроенный дамп; `false` — внешний источник по `SOURCE_API_URL`/`SOURCE_API_TOKEN` |
+| `MOCK_PUBLISH_MODE` | `batch` по умолчанию или `stream`; общий для `mock-avito` и collector: batch — сбор по расписанию раз в 15 минут, stream — одна новая запись раз в 5–30 с |
 | Ключ администратора | Переменная `ADMIN_KEY`, заголовок `X-Admin-Key`; пустое значение выключает `/debug/event`. У collector отдельный `COLLECTOR_ADMIN_KEY` для служебных маршрутов |
 | Учётные данные API | Набор переменных определяется выбранным методом и его авторизацией |
 
